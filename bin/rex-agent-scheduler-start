@@ -1,0 +1,84 @@
+#!/bin/sh
+# rex-agent-scheduler-start [key=value ...]
+#
+# Starts the scheduler (`rex do scheduler.lua`) in the background, detached from the Rex server, and returns at once.
+# init.lua runs this through require("rex_agent_scheduler").setup{} each time the server loads its configuration.
+#
+# One copy per state dir: the scheduler holds a lock while it runs. A second copy (a `rex config reload`, or a server
+# restart before the old copy has noticed the old server is gone) waits up to 90 s for the lock and then gives up.
+# The scheduler exits when its server stops answering, and retries the connection for up to 60 s at start, because
+# init.lua runs before the server listens.
+#
+# Arguments are passed to scheduler.lua: state_dir=, agents_dir=, server= (the server's address; default: rex's own
+# default), session= (default: scheduled-agents).
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+
+state_dir=""
+server=""
+for a in "$@"; do
+  case $a in
+  state_dir=*) state_dir=${a#state_dir=} ;;
+  server=*) server=${a#server=} ;;
+  esac
+done
+[ -n "$state_dir" ] || state_dir=${XDG_STATE_HOME:-$HOME/.local/state}/rex-agent-scheduler
+mkdir -p "$state_dir"
+log=$state_dir/scheduler.log
+
+if [ "${1:-}" != --fg ]; then
+  # Keep the log short: start over when it passes 1 MB.
+  if [ -f "$log" ] && [ "$(wc -c <"$log")" -gt 1048576 ]; then mv "$log" "$log.1"; fi
+  if command -v setsid >/dev/null 2>&1; then
+    setsid nohup "$0" --fg "$@" >>"$log" 2>&1 </dev/null &
+  else
+    nohup "$0" --fg "$@" >>"$log" 2>&1 </dev/null &
+  fi
+  exit 0
+fi
+shift
+
+# Not the caller's pane or server: only what we were told.
+unset REX_BLOCK REX_SESSION REX_CLIENT
+rexargs="--autostart=false"
+[ -n "$server" ] && rexargs="$rexargs -S $server"
+
+run() {
+  i=0
+  while :; do
+    # shellcheck disable=SC2086
+    rex $rexargs do "$here/scheduler.lua" repo="$here" "$@"
+    code=$?
+    # 4: no server answering yet (init.lua runs before the server listens).
+    [ "$code" -eq 4 ] || return "$code"
+    i=$((i + 1))
+    [ "$i" -lt 30 ] || { echo "$(date '+%F %T') no Rex server answered for 60 s; giving up"; return 4; }
+    sleep 2
+  done
+}
+
+lock=$state_dir/scheduler.lock
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$lock"
+  if ! flock -w 90 9; then
+    echo "$(date '+%F %T') another scheduler holds $lock; not starting a second one"
+    exit 0
+  fi
+  run "$@"
+else
+  # No flock (macOS): a lock directory holding the owner's pid.
+  i=0
+  while ! mkdir "$lock.d" 2>/dev/null; do
+    pid=$(cat "$lock.d/pid" 2>/dev/null)
+    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then rm -rf "$lock.d"; continue; fi
+    i=$((i + 1))
+    if [ "$i" -ge 45 ]; then
+      echo "$(date '+%F %T') another scheduler holds $lock.d; not starting a second one"
+      exit 0
+    fi
+    sleep 2
+  done
+  echo $$ >"$lock.d/pid"
+  trap 'rm -rf "$lock.d"' EXIT INT TERM
+  run "$@"
+fi

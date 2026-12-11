@@ -1,0 +1,153 @@
+#!/bin/sh
+# rex-agent-run RUN_DIR
+#
+# Runs one scheduled agent in its Rex tab. The scheduler opens the tab with this as its command and RUN_DIR holding
+# run.vars (NAME, AGENT, PRESET, TIMEOUT, IDLE, PROMPT_FILE, ...) and prompt.md. It:
+#
+#  - reports Program Status (OSC 7501) on the terminal: working, then done or error, so Rex shows the run in tab
+#    headers, the session picker, the sidebar's Activity view and notifications;
+#  - runs the agent. claude gets the prompt as its first message, plus a name and a session id (for
+#    `claude --resume`); codex and gemini get it as their last argument; any other command gets PROMPT_FILE and
+#    PROMPT in its environment;
+#  - writes RUN_DIR/result (status, exit code, end time) and RUN_DIR/screen.txt (the final screen) when the run ends:
+#    when the agent exits, when Claude reports it has finished its turn (it then stays open to continue), or at the
+#    timeout (the agent is left running);
+#  - marks the run blocked after IDLE seconds without output, for agents that don't report their own status
+#    (not claude);
+#  - leaves a shell in the tab afterwards, so the output stays readable and the run can be taken over.
+#
+# The scheduler folds RUN_DIR/result into the agent's history on its next tick.
+set -u
+
+run_dir=${1:?usage: rex-agent-run RUN_DIR}
+[ -f "$run_dir/run.vars" ] || { echo "rex-agent-run: $run_dir/run.vars is missing" >&2; exec "${SHELL:-/bin/sh}"; }
+# shellcheck disable=SC1091
+. "$run_dir/run.vars"
+POLL=${REX_AGENT_POLL:-15}
+APP=rex-agent-scheduler
+[ "$PRESET" = claude ] && APP=claude-code
+
+tty_path=$(tty 2>/dev/null) || tty_path=/dev/tty
+echo $$ >"$run_dir/pid"
+
+rexq() { rex --autostart=false "$@"; }
+
+b64() { printf '%s' "$1" | base64 | tr -d '\n'; }
+
+# status STATE MESSAGE [KIND]: one Program Status report on the root record.
+status() {
+  kind=${3:+:kind=$3}
+  printf '\033]7501;state=%s:app=%s%s:msg=%s\033\\' "$1" "$APP" "$kind" "$(b64 "$2")" >"$tty_path" 2>/dev/null
+}
+
+elapsed() { echo $(($(date +%s) - STARTED_AT)); }
+
+human() { # seconds -> 45s, 12m, 1h05m
+  s=$1
+  if [ "$s" -lt 60 ]; then echo "${s}s"
+  elif [ "$s" -lt 3600 ]; then echo "$(((s + 30) / 60))m"
+  else printf '%dh%02dm\n' $((s / 3600)) $(((s % 3600) / 60)); fi
+}
+
+# finish STATUS EXIT_CODE MESSAGE: writes the result once (the first caller wins), saves the final screen and
+# reports done or error.
+finish() {
+  mkdir "$run_dir/result.lock" 2>/dev/null || return 1
+  if [ -n "${REX_BLOCK:-}" ]; then
+    rexq capture -b "$REX_BLOCK" --trim 2>/dev/null | tail -n 500 >"$run_dir/screen.txt.tmp" &&
+      mv "$run_dir/screen.txt.tmp" "$run_dir/screen.txt"
+  fi
+  msg=$(printf '%s' "$3" | tr '\n\r\t' '   ')
+  {
+    echo "status=$1"
+    echo "exit_code=$2"
+    echo "ended_at=$(date +%s)"
+    echo "message=$msg"
+    echo "agent_session=${agent_session:-}"
+  } >"$run_dir/result.tmp" && mv "$run_dir/result.tmp" "$run_dir/result"
+  if [ "$1" = done ]; then status done "$NAME: $msg"; else status error "$NAME: $msg"; fi
+}
+
+# The screen, without scrollback, for spotting a run that has gone quiet.
+screen_sum() {
+  rexq block call -b "$REX_BLOCK" format '{"area":{"from":{"tag":"active","x":0,"y":0}}}' 2>/dev/null | cksum
+}
+
+watchdog() {
+  quiet=0 blocked=0 last=""
+  while sleep "$POLL"; do
+    [ -e "$run_dir/result" ] && exit 0
+    t=$(elapsed)
+    if [ "$t" -ge "$TIMEOUT" ]; then
+      finish timeout "" "timed out after $(human "$TIMEOUT"); the agent is still running in its tab"
+      exit 0
+    fi
+    [ -n "${REX_BLOCK:-}" ] || continue
+    if [ "$PRESET" = claude ]; then
+      # Claude Code reports its own status. Its root record turning "done" means it finished its turn: the run's
+      # work is done, and the conversation stays open to read or continue.
+      st=$(rexq block call -b "$REX_BLOCK" program_status 2>/dev/null) || continue
+      case $st in
+      *'"app":"claude-code"'*) ;;
+      *) continue ;;
+      esac
+      if printf '%s' "$st" | grep -q '"state":"done"'; then
+        finish done "" "finished in $(human "$t")"
+        exit 0
+      fi
+    else
+      sum=$(screen_sum) || continue
+      if [ "$sum" = "$last" ]; then
+        quiet=$((quiet + POLL))
+        if [ "$blocked" = 0 ] && [ "$quiet" -ge "$IDLE" ]; then
+          status blocked "$NAME: no output for $(human "$quiet"); may be waiting for input" question
+          blocked=1
+        fi
+      else
+        if [ "$blocked" = 1 ]; then status working "$NAME: running"; fi
+        quiet=0 blocked=0 last=$sum
+      fi
+    fi
+  done
+}
+
+agent_session=""
+status working "$NAME: running"
+printf '\033[2mrex-agent-scheduler: %s, run %s, started %s\033[0m\n' "$NAME" "$RUN_ID" "$(date '+%Y-%m-%d %H:%M')"
+
+# Claude gets a session id of our choosing, so the history can say how to resume it (`claude --resume ID`).
+if [ "$PRESET" = claude ]; then
+  agent_session=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen 2>/dev/null | tr 'A-Z' 'a-z')
+fi
+
+watchdog &
+watchdog_pid=$!
+
+prompt=$(cat "$PROMPT_FILE")
+eval "set -- $AGENT"
+case $PRESET in
+claude)
+  if [ -n "$agent_session" ]; then
+    "$@" -n "$NAME $(date +%F)" --session-id "$agent_session" "$prompt"
+  else
+    "$@" -n "$NAME $(date +%F)" "$prompt"
+  fi
+  ;;
+codex | gemini)
+  "$@" "$prompt"
+  ;;
+*)
+  PROMPT=$prompt PROMPT_FILE=$PROMPT_FILE "$@"
+  ;;
+esac
+code=$?
+
+kill "$watchdog_pid" 2>/dev/null
+if [ "$code" -eq 0 ]; then
+  finish done 0 "finished in $(human "$(elapsed)")"
+else
+  finish failed "$code" "exited with status $code after $(human "$(elapsed)")"
+fi
+
+printf '\n\033[2mrex-agent-scheduler: %s ended (exit %s). This tab stays open: read the output above, or carry on here.\033[0m\n' "$NAME" "$code"
+exec "${SHELL:-/bin/sh}" -i
