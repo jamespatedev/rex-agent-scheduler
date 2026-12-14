@@ -6,10 +6,11 @@
 #
 #  - reports Program Status (OSC 7501) on the terminal: working, then done or error, so Rex shows the run in tab
 #    headers, the session picker, the sidebar's Activity view and notifications;
-#  - runs the agent. claude gets the prompt as its first message, plus a name and a session id (for
-#    `claude --resume`); codex and gemini get it as their last argument; any other command gets PROMPT_FILE and
-#    PROMPT in its environment;
-#  - writes RUN_DIR/result (status, exit code, end time) and RUN_DIR/screen.txt (the final screen) when the run ends:
+#  - runs the agent with the prompt as its last argument, or in place of a `{prompt}` word in the command
+#    (`{prompt_file}` is replaced by the prompt file's path, and then the prompt isn't added); PROMPT and PROMPT_FILE
+#    are in its environment too. claude also gets a name and a session id (for `claude --resume`);
+#  - writes RUN_DIR/result (status, exit code, end time) and RUN_DIR/screen.txt (the final screen, unless the agent
+#    has keep_screen: false) when the run ends:
 #    when the agent exits, when Claude reports it has finished its turn (it then stays open to continue), or at the
 #    timeout (the agent is left running);
 #  - marks the run blocked after IDLE seconds without output, for agents that don't report their own status
@@ -53,7 +54,7 @@ human() { # seconds -> 45s, 12m, 1h05m
 # reports done or error.
 finish() {
   mkdir "$run_dir/result.lock" 2>/dev/null || return 1
-  if [ -n "${REX_BLOCK:-}" ]; then
+  if [ -n "${REX_BLOCK:-}" ] && [ "${KEEP_SCREEN:-true}" != false ]; then
     rexq capture -b "$REX_BLOCK" --trim 2>/dev/null | tail -n 500 >"$run_dir/screen.txt.tmp" &&
       mv "$run_dir/screen.txt.tmp" "$run_dir/screen.txt"
   fi
@@ -125,21 +126,22 @@ watchdog_pid=$!
 
 prompt=$(cat "$PROMPT_FILE")
 eval "set -- $AGENT"
-case $PRESET in
-claude)
-  if [ -n "$agent_session" ]; then
-    "$@" -n "$NAME $(date +%F)" --session-id "$agent_session" "$prompt"
-  else
-    "$@" -n "$NAME $(date +%F)" "$prompt"
-  fi
-  ;;
-codex | gemini)
-  "$@" "$prompt"
-  ;;
-*)
-  PROMPT=$prompt PROMPT_FILE=$PROMPT_FILE "$@"
-  ;;
-esac
+# {prompt} and {prompt_file} words are replaced; without either, the prompt goes last.
+placed=0
+for word do
+  shift
+  case $word in
+  '{prompt}') set -- "$@" "$prompt"; placed=1 ;;
+  '{prompt_file}') set -- "$@" "$PROMPT_FILE"; placed=1 ;;
+  *) set -- "$@" "$word" ;;
+  esac
+done
+if [ "$PRESET" = claude ]; then
+  set -- "$@" -n "$NAME $(date +%F)"
+  [ -n "$agent_session" ] && set -- "$@" --session-id "$agent_session"
+fi
+[ "$placed" = 1 ] || set -- "$@" "$prompt"
+PROMPT=$prompt PROMPT_FILE=$PROMPT_FILE "$@"
 code=$?
 
 kill "$watchdog_pid" 2>/dev/null

@@ -1,0 +1,109 @@
+#!/bin/sh
+# rex-agents-panel [agents_dir=...] [state_dir=...] [session=...] [refresh=5]
+#
+# The status panel: a tab (first in the scheduled-agents session) with every agent's next run, current state and
+# last result, redrawn every few seconds, and keys for the usual actions. It reports the agents' combined health as
+# Program Status, so the tab header, session picker and Rex's notifications show when something failed.
+#
+# The scheduler opens it when it starts (setup{ panel = false } turns that off); the agents_panel action opens it
+# or switches to it. panel.lua draws each screen; this loop reads keys and runs the actions.
+set -u
+here=$(cd "$(dirname "$0")/.." && pwd)
+
+agents_dir="" state_dir="" session="" refresh=5
+for a in "$@"; do
+  case $a in
+  agents_dir=*) agents_dir=${a#agents_dir=} ;;
+  state_dir=*) state_dir=${a#state_dir=} ;;
+  session=*) session=${a#session=} ;;
+  refresh=*) refresh=${a#refresh=} ;;
+  esac
+done
+case $refresh in '' | *[!0-9]*) refresh=5 ;; esac
+[ "$refresh" -ge 1 ] && [ "$refresh" -le 25 ] || refresh=5
+
+[ -t 0 ] || { echo "rex-agents-panel: run me in a terminal" >&2; exit 2; }
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/rex-agents-panel.XXXXXX") || exit 1
+saved=$(stty -g)
+
+raw() { stty -icanon -echo min 0 time $((refresh * 10)); printf '\033[?1049h\033[?25l\033[2J'; }
+cooked() { printf '\033[?25h\033[?1049l'; stty "$saved"; }
+quit() { cooked; rm -rf "$tmp"; exit 0; }
+trap quit INT TERM HUP
+
+rexq() { rex --autostart=false "$@"; }
+
+draw() {
+  size=$(stty size 2>/dev/null) || size="24 80"
+  set -- repo="$here" tmp="$tmp" width="${size#* }" height="${size% *}" selected="$sel" view="$view"
+  [ -n "$agents_dir" ] && set -- "$@" agents_dir="$agents_dir"
+  [ -n "$state_dir" ] && set -- "$@" state_dir="$state_dir"
+  [ -n "$session" ] && set -- "$@" session="$session"
+  if ! rexq do "$here/panel.lua" "$@" 2>"$tmp/err"; then
+    printf '\033[H\033[2Jrex-agents-panel: drawing failed:\r\n'
+    tr '\n' '\r' <"$tmp/err" | sed 's/\r/\r\n/g'
+  fi
+}
+
+# note TEXT: shown under the table until the next key.
+note() { printf '%s\n' "$1" >"$tmp/note"; }
+
+# act DONE_TEXT ACTION ARGS...: runs one of the init.lua actions; notes DONE_TEXT, or the error.
+act() {
+  done_text=$1
+  shift
+  if out=$(rexq do "$@" 2>&1); then note "$done_text"
+  else note "$(printf '%s\n' "$out" | sed -n 's/^Error: //p' | tr '\n' ' ')"; fi
+}
+
+# fg COMMAND...: runs a program in the terminal (an editor, a pager), then goes back to the panel.
+fg() { cooked; "$@"; raw; }
+
+# key HEX: one key press (its bytes in hex).
+key() {
+  count=$(grep -c . "$tmp/names" 2>/dev/null) || count=0
+  line=$(sed -n "${sel}p" "$tmp/names" 2>/dev/null)
+  tab=$(printf '\t')
+  name=${line%%"$tab"*} rest=${line#*"$tab"}
+  paused=${rest%%"$tab"*} rest=${rest#*"$tab"}
+  path=${rest%%"$tab"*} rest=${rest#*"$tab"}
+  screen=${rest%%"$tab"*} rest=${rest#*"$tab"}
+  sid=${rest%%"$tab"*} wid=${rest#*"$tab"}
+  case $1 in
+  1b5b41 | 1b4f41 | 6b) [ "$sel" -gt 1 ] && sel=$((sel - 1)) ;;                # up, k
+  1b5b42 | 1b4f42 | 6a) [ "$sel" -lt "$count" ] && sel=$((sel + 1)) ;;        # down, j
+  71 | 51) quit ;;                                                             # q
+  0a | 0d)                                                                     # enter
+    if [ -z "$wid" ]; then note "${name:-This agent} has no run tab yet"
+    elif ! rexq focus -s "$sid" "$wid" >/dev/null 2>&1; then note "$name's last tab has been closed (v: its saved screen)"; fi ;;
+  72) [ -n "$name" ] && act "Started a run of $name" agents_run_now name="$name" ;;
+  70)
+    if [ "$paused" = 1 ]; then act "Resumed $name" agents_resume name="$name"
+    elif [ -n "$name" ]; then act "Paused $name" agents_pause name="$name"; fi ;;
+  68) if [ "$view" = history ]; then view=details; else view=history; fi ;;     # h
+  6e) if [ "$view" = next ]; then view=details; else view=next; fi ;;           # n
+  76) if [ -n "$screen" ]; then fg sh -c 'exec ${PAGER:-less} +G "$1"' sh "$screen" # v
+    else note "${name:-This agent} has no saved screen"; fi ;;
+  65) [ -n "$path" ] && fg sh -c 'exec ${VISUAL:-${EDITOR:-vi}} "$1"' sh "$path" ;; # e
+  esac
+}
+
+sel=1 view=details
+: >"$tmp/note"
+raw
+while :; do
+  draw
+  keys=$(dd bs=64 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')
+  [ -n "$keys" ] || continue
+  : >"$tmp/note"
+  # Keys typed while the screen was drawing come in together: one at a time (an arrow key is 3 bytes).
+  while [ -n "$keys" ]; do
+    case $keys in
+    1b5b* | 1b4f*) k=${keys%"${keys#??????}"} ;;
+    *) k=${keys%"${keys#??}"} ;;
+    esac
+    [ -n "$k" ] || k=$keys # a cut-off sequence
+    keys=${keys#"$k"}
+    key "$k"
+  done
+done

@@ -5,6 +5,7 @@
 --   agent: claude --permission-mode auto
 --   dir: ~/github
 --   timeout: 2h
+--   tz: America/New_York       # optional; default: the Rex server's local time
 --   ---
 --   You are the weekly dependency agent. ...
 --
@@ -13,6 +14,8 @@
 -- typo doesn't silently change what runs.
 
 local cron = require("rex_agent_scheduler.cron")
+local harness = require("rex_agent_scheduler.harness")
+local clock = require("rex_agent_scheduler.clock")
 
 local M = {}
 
@@ -23,20 +26,25 @@ M.DEFAULTS = {
   missed = "once",
   notify = "failure",
   idle = "10m",
+  keep_screen = "true",
+  retries = "0",
+  retry_delay = "10m",
+  overlap = "skip",
+  jitter = "0",
 }
 
 local KEYS = {
   schedule = true, agent = true, dir = true, timeout = true, missed = true, notify = true,
-  notify_command = true, idle = true, tz = true, description = true,
+  notify_command = true, idle = true, tz = true, description = true, keep_screen = true,
+  retries = true, retry_delay = true, overlap = true, jitter = true,
 }
 
 local ENUMS = {
   missed = { once = true, skip = true },
   notify = { always = true, failure = true, never = true },
+  keep_screen = { ["true"] = true, ["false"] = true },
+  overlap = { skip = true, replace = true },
 }
-
--- Agents with a preset: the scheduler knows how to hand them the prompt.
-local PRESETS = { claude = "claude", codex = "codex", gemini = "gemini" }
 
 -- "2h", "90m", "1h30m", "45s", "1d"; a bare number is minutes. Returns seconds, or nil and an error.
 function M.duration(text)
@@ -75,12 +83,8 @@ function M.expand_home(path, home)
   return path
 end
 
--- The first word of the agent command, without its directory, picks the preset.
-function M.preset(agent)
-  local first = agent:match("^%s*(%S+)") or ""
-  first = first:match("([^/]+)$") or first
-  return PRESETS[first] or "command"
-end
+-- The harness the agent command runs ("claude", "opencode", ...; "command" for any other): see harness.lua.
+M.preset = harness.detect
 
 function M.valid_name(name)
   return type(name) == "string" and name:match("^[%w][%w._-]*$") ~= nil and #name <= 64
@@ -116,8 +120,9 @@ function M.parse(text, name, path)
   if not close then return nil, where .. ": frontmatter has no closing --- line" end
   local body = table.concat(lines, "\n", close + 1):gsub("^%s*\n", ""):gsub("%s+$", "")
 
-  if fm.tz ~= nil then
-    return nil, where .. ": tz isn't supported yet; schedules use the Rex server's local time zone, so remove tz"
+  if fm.tz == "" then fm.tz = nil end
+  if fm.tz ~= nil and not clock.valid_name(fm.tz) then
+    return nil, string.format("%s: tz: bad time zone %q (use a name like America/New_York)", where, fm.tz)
   end
   if not fm.schedule or fm.schedule == "" then return nil, where .. ": schedule is required" end
   local sched, err = cron.parse(fm.schedule)
@@ -135,7 +140,17 @@ function M.parse(text, name, path)
   if not timeout then return nil, where .. ": timeout: " .. terr end
   local idle, ierr = M.duration(fm.idle)
   if not idle then return nil, where .. ": idle: " .. ierr end
+  local retries = tostring(fm.retries):match("^%d+$") and tonumber(fm.retries)
+  if not retries or retries > 10 then
+    return nil, string.format("%s: retries must be a whole number from 0 to 10, not %q", where, fm.retries)
+  end
+  local retry_delay, rerr = M.duration(fm.retry_delay)
+  if not retry_delay then return nil, where .. ": retry_delay: " .. rerr end
+  local jitter, jerr = M.duration(fm.jitter)
+  if not jitter then return nil, where .. ": jitter: " .. jerr end
   if body == "" then return nil, where .. ": the prompt (the text after the frontmatter) is empty" end
+  local ok, herr = harness.check(fm.agent)
+  if not ok then return nil, where .. ": agent: " .. herr end
 
   return {
     name = name,
@@ -151,6 +166,12 @@ function M.parse(text, name, path)
     notify = fm.notify,
     notify_command = fm.notify_command and M.expand_home(fm.notify_command) or nil,
     description = fm.description,
+    tz = fm.tz,
+    keep_screen = fm.keep_screen == "true",
+    retries = retries,
+    retry_delay = retry_delay,
+    overlap = fm.overlap,
+    jitter = jitter,
     prompt = body,
   }
 end

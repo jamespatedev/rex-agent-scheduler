@@ -1,0 +1,45 @@
+name: Test
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 9 * * 1" # Mondays: also check that every harness's docs page still loads
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rex (preview channel)
+        run: curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh -s -- --channel preview
+
+      - name: Shell scripts parse
+        run: |
+          for f in bin/rex-agent-run bin/rex-agent-scheduler-start bin/rex-agents-panel tests/check-harness-docs.sh; do
+            sh -n "$f" && dash -n "$f"
+          done
+
+      # `rex do` starts a Rex server for the tests; they only touch a temporary directory.
+      - name: Unit tests (New York, with the daylight saving tests)
+        run: TZ=America/New_York rex do tests/run.lua
+
+      - name: Unit tests (UTC)
+        run: TZ=UTC rex do tests/run.lua
+
+  harness-docs:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rex (preview channel)
+        run: curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh -s -- --channel preview
+
+      - name: Every harness's docs page loads
+        run: tests/check-harness-docs.sh

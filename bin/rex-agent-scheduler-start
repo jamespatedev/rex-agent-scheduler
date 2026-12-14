@@ -23,7 +23,7 @@ for a in "$@"; do
   esac
 done
 [ -n "$state_dir" ] || state_dir=${XDG_STATE_HOME:-$HOME/.local/state}/rex-agent-scheduler
-mkdir -p "$state_dir"
+mkdir -p "$state_dir" && chmod 700 "$state_dir" # prompts and saved screens: yours only
 log=$state_dir/scheduler.log
 
 if [ "${1:-}" != --fg ]; then

@@ -1,9 +1,11 @@
 # rex-agent-scheduler
 
+[![Test](https://github.com/jamespatedev/rex-agent-scheduler/actions/workflows/test.yml/badge.svg)](https://github.com/jamespatedev/rex-agent-scheduler/actions/workflows/test.yml)
+
 Scheduled coding agents on your own machine or VM, run in Rex: each run opens as a Rex tab you can watch live and take
 over when it's stuck, with every schedule's next run, last result and history in one place.
 
-Status: early. The scheduler, run wrapper and actions work on a test server; not yet in daily use.
+Status: early. The scheduler, run wrapper, actions and status panel work on a test server; not yet in daily use.
 
 ## Why
 
@@ -30,10 +32,29 @@ background; it starts again with every server start. Options, all optional:
 | `state_dir` | `~/.local/state/rex-agent-scheduler` | Last-run times, history, final screens, `scheduler.log`. |
 | `session` | `scheduled-agents` | The Rex session the runs open in. |
 | `server` | rex's default | This server's address, if it doesn't listen on the default socket. |
+| `max_parallel` | `0` (no limit) | At most this many runs at once. A scheduled run that would go past it waits (in agent name order) and starts when a place frees up; waiting doesn't count as missed. "Run now" isn't limited. |
+| `panel` | `true` | `false`: don't open the [status panel](#status-panel) when the scheduler starts (the `agents_panel` action still opens it). |
 | `start` | `true` | `false` defines the actions without starting the scheduler. |
 
-Needs: Rex (tested with 1.0.2-preview.2), `sh`, `base64`, `cksum`; `flock` where available (Linux), else a lock
+Needs: Rex (tested with 1.0.2-preview.2 and preview.3), `sh`, `base64`, `cksum`; `flock` where available (Linux), else a lock
 directory is used (macOS).
+
+- **Time zone**: an agent without `tz:` runs on the Rex server's local time: its `TZ` variable, else the system's
+  zone. Cloud VMs often run on UTC; give agents a `tz:`, or set the machine's zone
+  (`sudo timedatectl set-timezone America/New_York`) and restart the Rex server, which reads the zone when it starts.
+- **Environment of the agents**: Rex starts each run tab with the login shell's environment, so `agent: claude` finds
+  `claude` (and mise tools, etc.) even when the server itself runs with a bare `PATH`, as under systemd.
+- **Errors**: if `setup` can't define the actions or start the scheduler, it writes the reason to the server's
+  stderr (`rex server logs`, or the journal under systemd) and raises it. A `pcall` around the `require` and
+  `setup` keeps the rest of init.lua working; log the error there too, since a failed `require` (wrong path) never
+  reaches `setup`:
+
+  ```lua
+  local ok, err = pcall(function() require("rex_agent_scheduler").setup{} end)
+  if not ok then io.stderr:write("init.lua: rex-agent-scheduler: ", tostring(err), "\n") end
+  ```
+
+The scheduler's own log is `scheduler.log` in the state directory.
 
 ## Agents
 
@@ -42,7 +63,8 @@ the prompt.
 
 ```markdown
 ---
-schedule: "0 7 * * SUN"     # cron, in the Rex server's local time zone
+schedule: "0 7 * * SUN"     # cron
+tz: America/New_York        # optional; default: the Rex server's local time
 agent: claude --permission-mode auto
 dir: ~/github
 timeout: 2h
@@ -54,18 +76,57 @@ You are the weekly dependency agent. ...
 
 | Key | Default | |
 | --- | --- | --- |
-| `schedule` | required | Cron: minute hour day-of-month month day-of-week; `*`, `a-b`, `a,b`, `*/n`, `a-b/n`, names (`JAN`, `SUN`), `@daily`/`@hourly`/`@weekly`/`@monthly`/`@yearly`. Local time of the Rex server (`tz` isn't supported yet). |
-| `agent` | `claude` | The command. `claude ...` gets the prompt as its first message, plus `-n "<name> <date>"` and a `--session-id` (kept in the history, for `claude --resume`). `codex ...` and `gemini ...` get the prompt as their last argument, so use their non-interactive forms (`codex exec ...`, `gemini -p`) or they won't exit. Any other command gets `PROMPT_FILE` and `PROMPT` in its environment. |
+| `schedule` | required | Cron: minute hour day-of-month month day-of-week; `*`, `a-b`, `a,b`, `*/n`, `a-b/n`, names (`JAN`, `SUN`), `@daily`/`@hourly`/`@weekly`/`@monthly`/`@yearly`. In the agent's `tz`, else the Rex server's local time. |
+| `agent` | `claude` | The command. The prompt is added as its last argument; put a `{prompt}` word where it should go instead, or `{prompt_file}` for the prompt file's path (then the prompt isn't added). `PROMPT` and `PROMPT_FILE` are also in its environment. Harnesses other than Claude must run in their run-once form or they never exit: see [Harnesses](#harnesses). |
 | `dir` | `~` | Working directory. |
+| `tz` | the server's zone | Time zone the schedule is read in, an IANA name such as `America/New_York`; daylight saving time is handled (a time that doesn't exist that day is skipped, one that happens twice runs once). The run's tab gets it as `TZ`. Uses the system's zone files through `zdump`. |
 | `timeout` | `2h` | After this the run is marked failed (`timeout`); the agent is left running in its tab. `90m`, `1h30m`, `45s`, `1d`; a bare number is minutes. |
 | `idle` | `10m` | For agents other than Claude: after this long with no change on screen, the tab is marked blocked (waiting for input). |
 | `missed` | `once` | Runs missed while the server was off or asleep: `once` runs once when the scheduler is back; `skip` records them as skipped. |
 | `notify` | `failure` | When to run `notify_command`: `always`, `failure`, `never`. |
 | `notify_command` | none | Runs as `CMD "<name>: <status>" "<message>"`, with `REX_AGENT_NAME`, `REX_AGENT_STATUS`, `REX_AGENT_EXIT_CODE` and `REX_AGENT_RUN_DIR` set. Rex's own alerts (below) don't need it. |
+| `keep_screen` | `true` | `false`: don't save the run's final screen (`screen.txt`). See [Security](#security). |
+| `retries` | `0` | Run a failed or timed-out scheduled run again, up to this many times (0-10). Not for "run now". |
+| `retry_delay` | `10m` | Wait between a failure and its retry. |
+| `overlap` | `skip` | When a slot comes due while the previous run is still going: `skip` the new slot, or `replace` the previous run (its tab is closed). |
+| `jitter` | `0` | Start up to this long after the slot (a fixed delay per slot, so a restart doesn't change it), to spread out agents due at the same time; e.g. `5m`. |
 | `description` | none | Free text. |
 
 Unknown keys are errors, so a typo doesn't silently change what runs. Agent file errors show in the `agents` picker,
 in `rex do agents_list`, and in `scheduler.log`. See `examples/agents/hello.md`.
+
+## Harnesses
+
+Any command works. For the coding-agent CLIs below the scheduler checks that the command runs in its run-once
+(headless) form, so a file that would start an interactive session nobody answers is an error instead of a 2-hour
+timeout. Only Claude stays open after its run (the scheduler sees Claude report that it finished its turn, so it
+needs no headless flag and gets a name and a `--session-id` for `claude --resume`); the others exit when they're
+done, and the tab drops to a shell where you can continue with the tool's own resume option.
+
+| Harness | `agent:` example | Docs | |
+| --- | --- | --- | --- |
+| Claude Code | `claude --permission-mode auto` | [docs](https://code.claude.com/docs/en/cli-reference) | Interactive; ends when Claude finishes its turn. |
+| Codex CLI | `codex exec --sandbox workspace-write` | [docs](https://developers.openai.com/codex/noninteractive) | Read-only sandbox unless `--sandbox workspace-write`. |
+| Antigravity CLI | `agy -p` | [docs](https://antigravity.google/docs/cli/headless/) | Replaces Gemini CLI for individual accounts. |
+| Gemini CLI | `gemini --yolo -p` | [docs](https://geminicli.com/docs/cli/headless/) | Paid / API-key accounts. |
+| OpenCode | `opencode run` | [docs](https://opencode.ai/docs/cli/) |  |
+| Cursor CLI | `agent --force -p` | [docs](https://cursor.com/docs/cli/headless) | `agent` (or `cursor-agent`); `--force` lets it change files. |
+| GitHub Copilot CLI | `copilot --allow-all-tools -p` | [docs](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-programmatic-reference) | Needs `--allow-all-tools` (or `--allow-tool ...`) to run tools unattended. |
+| Amp | `amp --dangerously-allow-all -x` | [docs](https://ampcode.com/docs/cli/execute-mode) |  |
+| Pi | `pi -p` | [docs](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/cli.md) |  |
+| Qwen Code | `qwen --yolo -p` | [docs](https://qwenlm.github.io/qwen-code-docs/en/users/features/headless) |  |
+| Factory Droid | `droid exec --auto medium` | [docs](https://docs.factory.ai/cli/droid-exec/overview) |  |
+| Goose | `goose run -t` | [docs](https://goose-docs.ai/docs/guides/running-tasks) | `-t` takes the prompt, so it goes last. |
+| Crush | `crush run` | [docs](https://github.com/charmbracelet/crush/releases/tag/v0.50.0) | Doesn't ask for permissions in `run`, and `run` takes no `-y`. |
+| Kilo CLI | `kilo run --auto` | [docs](https://kilo.ai/docs/code-with-ai/platforms/cli-reference) |  |
+| Kiro CLI | `kiro-cli chat --no-interactive --trust-all-tools` | [docs](https://kiro.dev/docs/cli/headless/) |  |
+| Aider | `aider --yes-always --message` | [docs](https://aider.chat/docs/scripting.html) | `--message` takes the prompt: last, or `-m {prompt}`. |
+
+Permission flags are examples (each tool's docs, December 2026); pick what you're comfortable with for an unattended
+run. Only Claude has been tried end to end; for the rest, argument passing was tested with stand-in commands. A tool
+not listed here (or a script) just gets the prompt as its last argument; if it reads the prompt some other way, use
+`{prompt}`/`{prompt_file}`, e.g. `agent: sh -c 'my-tool < "$PROMPT_FILE"'`. The list is kept current by hand: see
+[Maintenance](#maintenance).
 
 ## Runs
 
@@ -78,9 +139,52 @@ in `rex do agents_list`, and in `scheduler.log`. See `examples/agents/hello.md`.
   the result or carry on the conversation); or at the timeout. The tab then keeps a shell.
 - **History** per agent: `runs.jsonl` (start, end, duration, status, exit code, trigger, Claude session id) and each
   run's final screen (last 500 lines), for the last 30 runs within 90 days. Statuses: `done`, `failed`, `timeout`,
-  `interrupted` (the tab closed or the server restarted mid-run), `skipped`.
-- **One run at a time** per agent: a slot that comes due while the previous run is still going is skipped (and
-  recorded).
+  `interrupted` (the tab closed or the server restarted mid-run), `replaced` (`overlap: replace`), `skipped`.
+  Triggers: `schedule`, `missed`, `retry`, `manual`.
+- **Retries**: with `retries: N`, a scheduled run that fails or times out runs again after `retry_delay`, up to N
+  more times; the history shows each attempt, and `notify_command` runs once, when no retry is left. A new slot
+  coming due replaces a retry still waiting; pausing cancels it.
+- **One run at a time** per agent: a slot that comes due while the previous run is still going is skipped and
+  recorded (`overlap: skip`), or the previous run is stopped and the new one starts (`overlap: replace`).
+
+## Status panel
+
+The first tab of the `scheduled-agents` session, `≡ Agents`, is a live view of every agent, redrawn every 5 seconds:
+
+```
+Scheduled agents                                       scheduler running · 06:39
+1 of 3 failed: bad; 1 agent file has an error
+
+  AGENT NEXT RUN         NOW                LAST RUN
+  bad   06:40 (in <1m)                      failed just now · 1s · exit 3
+› ok    12:00 (in 5h)                       done 8m ago · 1s
+  slow  06:40 (in <1m)   running 20s        interrupted just now · 2m
+
+1 agent file has an error:
+  /home/me/.config/rex/agents/broken.md: schedule "every day": want 5 fields …
+
+ok: Says hello once a day
+Schedule  0 7 * * *  (America/New_York)
+Next run  Mon 2026-12-14 07:00 America/New_York
+Command   sh -c 'echo hello'
+…
+↑↓ move  enter tab  r run  p pause  h history  n next  v screen  e edit  q quit
+```
+
+- **Keys**: `↑`/`↓` (or `j`/`k`) pick an agent; `enter` switches to its latest run's tab; `r` runs it now; `p`
+  pauses or resumes it; `h` and `n` show its history or upcoming runs below the table; `v` opens its last run's
+  saved screen in `$PAGER`; `e` edits its file in `$VISUAL`/`$EDITOR` (in the panel's own tab); `q` closes the
+  panel.
+- **In Rex's own UI**: the panel reports the combined health as Program Status (OSC 7501), so its tab header and the
+  session picker show it without opening the tab: `error` when the scheduler isn't running (no tick for 100 s), an
+  agent file has an error, or an agent's last run failed (and no retry is waiting); `working` while a run is in
+  progress; `idle` when all is well. Each agent also gets its own status record (id = the agent's name), for
+  terminals that list them. A report is sent only when it changes, so a failure doesn't re-notify every refresh.
+- **Opening it**: the scheduler opens it when it starts, unless `setup{ panel = false }`; after `q`, run the
+  `agents_panel` action (palette: Scheduled Agents: Status Panel), which also switches to it if it's open. A key:
+  `rex.bind("shift+cmd+a", "agents_panel")` in init.lua.
+- The table shows times in the server's time zone so they line up; the detail pane and upcoming runs use each
+  agent's own `tz:`.
 
 ## Actions
 
@@ -89,9 +193,11 @@ In the command palette (category Scheduled Agents), on keys (`rex.bind`), or fro
 | Action | |
 | --- | --- |
 | `agents` | Scheduled Agents…: pick an agent (schedule, next run, last result), then Run now, Pause/Resume, History (pick a run to read its final screen), Show tab, Edit. From the CLI it prints the overview. |
+| `agents_panel` | Open the [status panel](#status-panel), or switch to it. |
 | `agents_list` | Every agent: schedule, next run, paused, running, last result; and file errors. |
 | `agents_run_now name=X` | Start a run now. |
 | `agents_pause name=X` / `agents_resume name=X` | Stop and restart scheduled runs. Slots that pass while paused aren't caught up. |
+| `agents_next name=X [count=N]` | The next N scheduled runs (default 5), in the agent's time zone: a quick check of a cron expression. |
 | `agents_history name=X [limit=N]` | Past runs, newest first. |
 | `agents_edit name=X` | Open the file in `$VISUAL`/`$EDITOR` in a new tab of the current session (`-s` from the CLI). |
 | `agents_show name=X` | Show the latest run's tab in the app. |
@@ -109,10 +215,14 @@ show in that host's `scheduled-agents` session in the app as usual.
   whose next slot (after `agents/<name>/last`) has passed. A slot more than 5 minutes old when first seen counts as
   missed. It keeps one copy per state dir (a lock; a `rex config reload` doesn't start a second one) and exits when
   its server stops answering; the next server start launches a new one.
+- `bin/rex-agents-panel` is the status panel's tab: a loop that reads keys and, on each key or every 5 s, runs
+  `rex do panel.lua`, which draws the screen and reports Program Status. The scheduler writes `heartbeat` in the state
+  directory each tick, which is how the panel knows it's running.
 - `bin/rex-agent-run` runs in each tab: reports Program Status, runs the agent, watches for the end (Claude's own
   `done`), the timeout and silence, writes `result` and `screen.txt` to the run's folder, and leaves a shell.
-- `rex_agent_scheduler/`: `cron.lua` (parsing and next run, DST-aware), `agentfile.lua`, `store.lua` (state files,
-  history, pruning), `runner.lua` (opening tabs, folding results), `config.lua`.
+- `rex_agent_scheduler/`: `cron.lua` (parsing and next run, DST-aware), `agentfile.lua`, `harness.lua` (the harness table and its checks), `store.lua` (state files,
+  history, pruning), `runner.lua` (opening tabs, folding results), `status.lua` (each agent's state and the combined
+  health), `panel.lua` (the panel's layout), `config.lua`.
 
 ## Tests
 
@@ -120,6 +230,58 @@ show in that host's `scheduled-agents` session in the app as usual.
 TZ=America/New_York rex do tests/run.lua
 ```
 
-Unit tests for cron (including daylight saving), agent files, state and history pruning, and folding results. They
-need a Rex server to run `rex do` against but only touch a temporary directory. The daylight-saving tests are skipped
-in other time zones.
+Unit tests for cron (including daylight saving), agent files, the harness table and its checks, state and history
+pruning, folding results, and the status panel (health, layout at several sizes, the Program Status reports). They need a Rex server to run `rex do` against but only touch a temporary directory.
+The daylight-saving tests are skipped in other time zones.
+
+`tests/check-harness-docs.sh` checks that every harness's docs page still loads (network; see Maintenance).
+
+## Security
+
+- **An agent file is a program.** The scheduler runs its `agent` command as you, unattended, with the permission
+  flags the file gives it (`--permission-mode`, `--yolo`, `--allow-all-tools`, ...). Anyone who can write to the
+  agents directory, or run actions on your Rex server, can run code as you. Keep the directory yours, and give each
+  agent the narrowest permissions that do the job (a sandbox, a tool allowlist) rather than "allow everything".
+- **Agents get your environment.** Run tabs start with your login shell's environment, so whatever your shell exports
+  (API keys, tokens) is visible to the agent and anything it runs.
+- **What's kept on disk**, in the state directory (`~/.local/state/rex-agent-scheduler`, made private with
+  `chmod 700`): each run's prompt, the last 500 lines of its final screen, and the history, for the last 30 runs within 90
+  days. A screen can hold anything the agent printed, secrets included: set `keep_screen: false` for agents that
+  handle secrets. Don't put secrets in prompts; agent files are plain text.
+- **Notifications** (`notify_command`) get the agent's name, status and a one-line message, not its output.
+
+## Maintenance
+
+Instructions for whoever keeps this repo current, person or agent: mainly the harness list. Coding-agent CLIs change their flags often,
+and a wrong entry means a run that never ends or never gets its prompt; they also add features the scheduler could
+use. Check about once a month, when a harness ships a major version, or when a run of one times out unexpectedly.
+
+1. Run `tests/check-harness-docs.sh`. For a page that no longer answers 200, find the tool's current page for its
+   run-once (headless) mode, on its own site or repo, not a mirror.
+2. For each entry in `rex_agent_scheduler/harness.lua`, read its `docs` page and compare:
+   - the run-once form (`needs`): the subcommand or flag that makes it run one prompt and exit;
+   - how it takes the prompt: as a positional argument, or as an option's value (`last = true`, the option must be
+     the last word);
+   - the `example`, including the flag that lets it work unattended (permissions, sandbox);
+   - whether the tool still exists under that name (Gemini CLI became Antigravity CLI, `agy`, in 2026; Cursor's
+     `cursor-agent` became `agent`). Keep an old name while it still works.
+3. Look for widely used coding-agent CLIs that aren't listed (vendor docs, recent comparisons). Add one only if it has
+   a run-once mode that exits when done; a GUI or a wrapper around other agents (such as T3 Code) isn't a harness.
+4. Update the entry with its docs link, the table in [Harnesses](#harnesses) (same order), and the tests in
+   `tests/harness_test.lua` when a rule changes. Run the tests and the docs check.
+5. Note features the scheduler could use, and propose them separately (an issue or the pull request's description,
+   not the same change). The ones that matter:
+   - Program Status (OSC 7501): a harness that reports `done` when it finishes its turn can stay open after its run
+     like Claude does (see `bin/rex-agent-run`), instead of having to exit;
+   - choosing or printing a session id: the history could record it, so the run can be resumed (Claude's
+     `--session-id`);
+   - a resume or continue option, for the "carry on in the tab" hint after a run.
+6. Say what you couldn't verify (a tool you couldn't install and run, a page that contradicts itself) in the commit
+   or pull request. Keep these changes separate from changes to how the scheduler runs agents.
+
+An unattended agent doing this opens a pull request with its changes and doesn't merge it; if nothing changed, it
+reports that in one line.
+
+## License
+
+MIT: see [LICENSE](LICENSE).

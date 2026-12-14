@@ -5,16 +5,19 @@
 --
 -- setup{} defines the actions below and starts the scheduler (scheduler.lua) in the background. Options, all
 -- optional: agents_dir (default ~/.config/rex/agents), state_dir (default ~/.local/state/rex-agent-scheduler),
--- session (default "scheduled-agents"), server (this server's address, when it isn't rex's default), start (false:
+-- session (default "scheduled-agents"), server (this server's address, when it isn't rex's default), max_parallel (at
+-- most this many runs at once), panel (false: don't open the status panel when the scheduler starts), start (false:
 -- define the actions only).
 --
 -- Actions (command palette, keys, or `rex do NAME key=value`):
 --   agents            Scheduled Agents…: pick an agent, then run now, pause/resume, history, edit, show its tab.
 --                     From the CLI (no app to ask) it returns the same overview as agents_list.
+--   agents_panel      Open the status panel (a live tab: every agent's state, keys to act), or switch to it.
 --   agents_list       Every agent: schedule, next run, state, last result.
 --   agents_run_now    name=...  Start a run now.
 --   agents_pause      name=...  Stop scheduled runs until resumed.
 --   agents_resume     name=...  Resume; slots passed while paused are not caught up.
+--   agents_next       name=... [count=N]  The next N scheduled runs (default 5), to check a schedule.
 --   agents_history    name=... [limit=N]  Past runs, newest first; in the app, pick one to read its final screen.
 --   agents_edit       name=...  Open the agent's file in $EDITOR in a new tab.
 --   agents_show       name=...  Show the agent's latest tab in the app.
@@ -22,6 +25,7 @@
 local config = require("rex_agent_scheduler.config")
 local cron = require("rex_agent_scheduler.cron")
 local runner = require("rex_agent_scheduler.runner")
+local status = require("rex_agent_scheduler.status")
 local store = require("rex_agent_scheduler.store")
 
 local M = {}
@@ -29,60 +33,17 @@ local M = {}
 local CATEGORY = "Scheduled Agents"
 local SHELL_FLAVOR = "com.superlogical.terminal.shell"
 
-local function ago(t, now)
-  if not t then return "" end
-  local d = now - t
-  if d < 90 then return "just now" end
-  if d < 5400 then return string.format("%dm ago", math.floor(d / 60 + 0.5)) end
-  if d < 129600 then return string.format("%dh ago", math.floor(d / 3600 + 0.5)) end
-  return string.format("%dd ago", math.floor(d / 86400 + 0.5))
+local ago = status.ago
+
+-- A time as text, in the agent's time zone (its tz:, else the server's).
+local function when(t, a)
+  return cron.format(t, a and a.clock)
 end
 
-local when = cron.format
-
--- The state of one agent, for the list and the picker.
-local function summary(cfg, a, now)
-  local st = store.agent(cfg.state_dir, a.name)
-  local hist = st.history()
-  local last = hist[#hist]
-  local cur = st.current()
-  local running = nil
-  if cur then
-    local result = store.parse_kv(store.read(st.run_dir(cur) .. "/result"))
-    if result.status then
-      -- Finished; the scheduler adds it to the history on its next tick.
-      last = { run_id = cur, status = result.status, ended_at = tonumber(result.ended_at), message = result.message,
-        exit_code = tonumber(result.exit_code) }
-    else
-      running = { run_id = cur, started_at = store.run_time(cur) }
-    end
-  end
-  local paused = st.paused()
-  local nxt = not paused and cron.next(a.cron, math.max(now, st.last() or now)) or nil
-  return {
-    name = a.name,
-    schedule = a.schedule,
-    agent = a.agent,
-    dir = a.dir,
-    description = a.description,
-    paused = paused,
-    next_run = nxt,
-    next_run_text = paused and "paused" or (when(nxt) or "never"),
-    running = running,
-    last = last and {
-      run_id = last.run_id, status = last.status, ended_at = last.ended_at, duration = last.duration,
-      exit_code = last.exit_code, message = last.message,
-    } or nil,
-    path = a.path,
-  }
-end
+local function summary(cfg, a, now) return status.summary(cfg, a, now) end
 
 local function overview(cfg)
-  local now = os.time()
-  local agents, _, errors = config.load_agents(cfg)
-  local out = {}
-  for _, a in ipairs(agents) do out[#out + 1] = summary(cfg, a, now) end
-  return { agents = out, errors = errors, agents_dir = cfg.agents_dir, state_dir = cfg.state_dir }
+  return status.overview(cfg, os.time())
 end
 
 local function get_agent(cfg, name)
@@ -106,7 +67,9 @@ end
 
 local function pause(cfg, name)
   local a = get_agent(cfg, name)
-  store.agent(cfg.state_dir, a.name).pause(os.time())
+  local st = store.agent(cfg.state_dir, a.name)
+  st.pause(os.time())
+  st.set_retry(nil) -- a paused agent doesn't retry either
   return { name = a.name, paused = true }
 end
 
@@ -116,7 +79,19 @@ local function resume(cfg, name)
   local now = os.time()
   st.resume()
   st.set_last(now) -- don't catch up the slots that passed while paused
-  return { name = a.name, paused = false, next_run = when(cron.next(a.cron, now)) }
+  return { name = a.name, paused = false, next_run = when(cron.next(a.cron, now, a.clock), a) }
+end
+
+-- The next `count` scheduled runs (whether or not the agent is paused), to check a schedule.
+local function upcoming(cfg, name, count)
+  local a = get_agent(cfg, name)
+  count = math.max(1, math.min(tonumber(count) or 5, 100))
+  local out = {}
+  for _, t in ipairs(cron.upcoming(a.cron, os.time(), count, a.clock)) do
+    out[#out + 1] = { at = t, text = when(t, a) }
+  end
+  return { name = a.name, schedule = a.schedule, tz = a.tz, paused = store.agent(cfg.state_dir, a.name).paused(),
+    runs = out }
 end
 
 local function history(cfg, name, limit)
@@ -183,6 +158,17 @@ local function show(cfg, name)
   return { session_id = info.session_id, window_id = info.window_id }
 end
 
+-- Opens the status panel (or finds it) and switches the app to it.
+local function open_panel(cfg, ctx)
+  local session, window, opened = runner.open_panel(cfg)
+  if not session then error(window, 0) end
+  -- From the app's keys or palette (not the CLI, which has no client to switch), switch to it.
+  if ctx.origin == "key" or ctx.origin == "palette" then
+    rex.client.queue("session.select", { session_id = session, window_id = window })
+  end
+  return { session_id = session, window_id = window, opened = opened }
+end
+
 local STATUS_ICON = { done = "star", failed = "gear", timeout = "clock", interrupted = "gear", skipped = "clock" }
 
 local function agent_items(cfg)
@@ -213,13 +199,14 @@ local function agent_items(cfg)
 end
 
 local function history_picker(cfg, ctx, name)
+  local a = get_agent(cfg, name)
   local runs = history(cfg, name, 30)
   if #runs == 0 then error(name .. " has no runs yet", 0) end
   local items = {}
   for i, e in ipairs(runs) do
     items[#items + 1] = {
       id = tostring(i),
-      title = string.format("%s · %s · %s", when(e.started_at) or "?", e.status or "?",
+      title = string.format("%s · %s · %s", when(e.started_at, a) or "?", e.status or "?",
         runner.fmt_duration(e.duration)),
       subtitle = e.message,
       detail = e.trigger,
@@ -284,6 +271,12 @@ local function define_actions(cfg)
     end,
   }
   rex.action {
+    name = "agents_panel", title = "Scheduled Agents: Status Panel", category = CATEGORY,
+    description = "Open the status panel: every agent's next run, state and last result, with keys to act on them",
+    keywords = "schedule cron agent status dashboard panel",
+    run = function(ctx) return open_panel(cfg, ctx) end,
+  }
+  rex.action {
     name = "agents_list", title = "Scheduled Agents: List", category = CATEGORY,
     run = function() return overview(cfg) end,
   }
@@ -298,6 +291,11 @@ local function define_actions(cfg)
   rex.action {
     name = "agents_resume", title = "Scheduled Agents: Resume…", category = CATEGORY, args = { name = "string" },
     run = function(_, args) return resume(cfg, args.name) end,
+  }
+  rex.action {
+    name = "agents_next", title = "Scheduled Agents: Upcoming Runs…", category = CATEGORY,
+    args = { name = "string", count = "integer?" },
+    run = function(_, args) return upcoming(cfg, args.name, args.count) end,
   }
   rex.action {
     name = "agents_history", title = "Scheduled Agents: History…", category = CATEGORY,
@@ -315,20 +313,49 @@ local function define_actions(cfg)
 end
 
 -- Starts the scheduler in the background (it keeps one copy per state dir, so calling this again is harmless).
+-- Writes a line to the server's stderr: the server log (`rex server logs`, or the journal under systemd).
+local function report(msg)
+  io.stderr:write("rex-agent-scheduler: ", msg, "\n")
+end
+
+-- Starts the scheduler (detached; it exits at once if another copy holds the lock). Returns true, or nil and an error.
 function M.start(cfg)
   local argv = { cfg.starter, "agents_dir=" .. cfg.agents_dir, "state_dir=" .. cfg.state_dir,
     "session=" .. cfg.session_label }
   if cfg.server then argv[#argv + 1] = "server=" .. cfg.server end
-  return rex.exec(argv, { timeout = 10 })
+  if cfg.max_parallel > 0 then argv[#argv + 1] = "max_parallel=" .. cfg.max_parallel end
+  if not cfg.panel then argv[#argv + 1] = "panel=false" end
+  local r, err = rex.exec(argv, { timeout = 10 })
+  if not r then return nil, tostring(err) end
+  if not r.ok then
+    return nil, string.format("%s failed (exit %s): %s", cfg.starter, tostring(r.code), (r.stderr or ""):gsub("%s+$", ""))
+  end
+  return true
 end
 
+-- Defines the actions and starts the scheduler. A failure is reported on the server's stderr (the server log) and
+-- raised, so init.lua can catch it with pcall and carry on.
 function M.setup(opts)
   opts = opts or {}
-  local repo = opts.repo or config.repo_dir()
-  local cfg = config.build(opts, repo)
-  M.cfg = cfg
-  define_actions(cfg)
-  if opts.start ~= false then M.start(cfg) end
+  local ok, cfg_or_err = pcall(function()
+    local repo = opts.repo or config.repo_dir()
+    local cfg = config.build(opts, repo)
+    M.cfg = cfg
+    define_actions(cfg)
+    return cfg
+  end)
+  if not ok then
+    report("setup failed: " .. tostring(cfg_or_err))
+    error(cfg_or_err, 0)
+  end
+  local cfg = cfg_or_err
+  if opts.start ~= false then
+    local started, err = M.start(cfg)
+    if not started then
+      report("couldn't start the scheduler: " .. err)
+      error("rex-agent-scheduler: couldn't start the scheduler: " .. err, 0)
+    end
+  end
   return cfg
 end
 

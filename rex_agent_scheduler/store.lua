@@ -93,6 +93,19 @@ function M.agent(state_dir, name)
     return M.remove(dir .. "/current")
   end
 
+  -- A retry waiting to start: { at = epoch, attempt = n, scheduled_for = epoch|nil, trigger = "..." }, or nil.
+  function a.retry()
+    local raw = M.read(dir .. "/retry")
+    if not raw then return nil end
+    local ok, v = pcall(rex.json.decode, raw)
+    return ok and type(v) == "table" and v or nil
+  end
+  function a.set_retry(r)
+    if not r then return M.remove(dir .. "/retry") end
+    a.ensure()
+    return M.write(dir .. "/retry", assert(rex.json.encode(r)) .. "\n")
+  end
+
   function a.history()
     local text = M.read(dir .. "/runs.jsonl") or ""
     local out = {}

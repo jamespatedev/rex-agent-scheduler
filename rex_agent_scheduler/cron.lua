@@ -8,6 +8,8 @@
 -- Daylight saving time: a time that doesn't exist (02:30 on the spring-forward day) is skipped that day; a time that
 -- happens twice (01:30 on the fall-back day) runs once, the first time.
 
+local LOCAL = require("rex_agent_scheduler.clock").localtime
+
 local M = {}
 
 local FIELDS = {
@@ -115,17 +117,19 @@ local function wall(t) -- comparable wall-clock key of a date table
 end
 
 -- Returns the first time (epoch seconds, on a minute) strictly after `after` that matches the schedule, or nil if
--- there is none within about eight years (such as 30 February).
-function M.next(s, after)
-  local after_wall = wall(os.date("*t", after))
+-- there is none within about eight years (such as 30 February). `clock` (clock.lua) is the time zone the schedule is
+-- read in; the default is the process's local time.
+function M.next(s, after, clock)
+  clock = clock or LOCAL
+  local after_wall = wall(clock.date(after))
   local t = math.floor(after / 60) * 60 + 60
   local limit = after + 8 * 366 * 86400
   while t <= limit do
-    local d = os.date("*t", t)
+    local d = clock.date(t)
     if not s.month[d.month] then
-      t = os.time { year = d.year, month = d.month + 1, day = 1, hour = 0, min = 0, sec = 0 }
+      t = clock.time { year = d.year, month = d.month + 1, day = 1, hour = 0, min = 0, sec = 0 }
     elseif not day_matches(s, d) then
-      t = os.time { year = d.year, month = d.month, day = d.day + 1, hour = 0, min = 0, sec = 0 }
+      t = clock.time { year = d.year, month = d.month, day = d.day + 1, hour = 0, min = 0, sec = 0 }
     elseif not s.hour[d.hour] then
       t = t + (60 - d.min) * 60
     elseif not s.minute[d.min] then
@@ -143,24 +147,24 @@ end
 -- The slots that came due after `last` (handled up to then) and up to `now`: returns the latest one and how many
 -- there were, or nil and 0 when none has come due. Counting stops at `max` (default 1000); the latest slot is still
 -- found then, by searching back from `now`.
-function M.due(s, last, now, max)
-  local slot = M.next(s, last)
+function M.due(s, last, now, max, clock)
+  local slot = M.next(s, last, clock)
   if not slot or slot > now then return nil, 0 end
   local n = 1
   max = max or 1000
   while n < max do
-    local t = M.next(s, slot)
+    local t = M.next(s, slot, clock)
     if not t or t > now then return slot, n end
     slot, n = t, n + 1
   end
   local window = 3600
   while true do
     local from = math.max(slot, now - window)
-    local t = M.next(s, from)
+    local t = M.next(s, from, clock)
     if t and t <= now then
       slot = t
       while true do
-        local u = M.next(s, slot)
+        local u = M.next(s, slot, clock)
         if not u or u > now then break end
         slot = u
       end
@@ -173,18 +177,22 @@ end
 
 local DAYS = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" }
 
--- "Fri 2026-12-11 07:00", local time. (Rex's os.date gets %a wrong, so the weekday is looked up here.)
-function M.format(t)
+-- "Fri 2026-12-11 07:00", in the clock's time zone (default: local time), followed by the zone's name for a zone
+-- clock. (Rex's os.date gets %a wrong, so the weekday is looked up here.)
+function M.format(t, clock)
   if not t then return nil end
-  return DAYS[os.date("*t", t).wday] .. os.date(" %Y-%m-%d %H:%M", t)
+  clock = clock or LOCAL
+  local text = DAYS[clock.date(t).wday] .. clock.strftime(" %Y-%m-%d %H:%M", t)
+  if clock.name then text = text .. " " .. clock.name end
+  return text
 end
 
--- Convenience: the next n times after `after`.
-function M.upcoming(s, after, n)
+-- The next n times after `after`.
+function M.upcoming(s, after, n, clock)
   local out = {}
   local t = after
   for _ = 1, n do
-    t = M.next(s, t)
+    t = M.next(s, t, clock)
     if not t then break end
     out[#out + 1] = t
   end

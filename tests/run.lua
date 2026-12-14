@@ -9,9 +9,12 @@ local repo = src:match("^(.*)/tests/[^/]+$") or "."
 package.path = repo .. "/?.lua;" .. repo .. "/tests/?.lua;" .. package.path
 
 local t = require("testlib")
+require("clock_test")(t)
 require("cron_test")(t)
 require("agentfile_test")(t)
+require("harness_test")(t)
 require("store_test")(t)
+require("panel_test")(t)
 
 local passed, failed = t.summary()
 print(string.format("%d passed, %d failed", passed, failed))

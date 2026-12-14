@@ -1,6 +1,7 @@
 -- Settings shared by the scheduler and the actions, and loading the agent files.
 
 local agentfile = require("rex_agent_scheduler.agentfile")
+local clock = require("rex_agent_scheduler.clock")
 local store = require("rex_agent_scheduler.store")
 
 local M = {}
@@ -13,7 +14,7 @@ function M.default_agents_dir()
   return base .. "/rex/agents"
 end
 
--- opts: { agents_dir?, state_dir?, session?, server? }; repo: this repository's directory.
+-- opts: { agents_dir?, state_dir?, session?, server?, max_parallel?, panel? }; repo: this repository's directory.
 function M.build(opts, repo)
   opts = opts or {}
   local function nonempty(v) return v ~= nil and v ~= "" and v or nil end
@@ -23,6 +24,8 @@ function M.build(opts, repo)
     state_dir = agentfile.expand_home(nonempty(opts.state_dir) or store.default_dir()),
     session_label = nonempty(opts.session) or M.SESSION_LABEL,
     server = nonempty(opts.server),
+    max_parallel = math.max(0, math.floor(tonumber(opts.max_parallel) or 0)), -- 0: no limit
+    panel = opts.panel ~= false and opts.panel ~= "false", -- open the status panel when the scheduler starts
     wrapper = repo .. "/bin/rex-agent-run",
     starter = repo .. "/bin/rex-agent-scheduler-start",
     scheduler = repo .. "/scheduler.lua",
@@ -43,6 +46,11 @@ function M.load_agents(cfg)
   local agents, by_name, errors = {}, {}, {}
   for _, path in ipairs(M.agent_paths(cfg)) do
     local a, err = agentfile.read(path)
+    if a then
+      -- The agent's time zone: its own (tz:), else the process's local time.
+      local c, cerr = clock.get(a.tz)
+      if not c then a, err = nil, string.format("%s: tz: %s", path, cerr) else a.clock = c end
+    end
     if a then
       agents[#agents + 1] = a
       by_name[a.name] = a
