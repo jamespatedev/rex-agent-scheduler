@@ -30,13 +30,15 @@ end
 M.find_session = find_session
 
 -- Attaches this connection to the session (a script's connection must be attached before it can open windows in
--- it) and returns its windows: a list of {window_id, label}.
+-- it) and returns its windows: a list of {window_id, label, flavor} (flavor: its first block's).
 local function windows(session_id)
   local a, err = rex.call("session.attach", { session_id = session_id })
   if not a then return nil, err end
   local out = {}
   for _, w in ipairs((a.view or {}).windows or {}) do
-    out[#out + 1] = { window_id = w.window_id, label = w.label }
+    local layer = (w.layers or {})[1] or {}
+    local b = (layer.blocks or {})[1] or {}
+    out[#out + 1] = { window_id = w.window_id, label = w.label, flavor = b.flavor }
   end
   return out
 end
@@ -45,27 +47,71 @@ M.windows = windows
 -- The status panel's tab. Agent names start with a letter or digit, so no agent's tab can have this label.
 M.PANEL_LABEL = "≡ Agents"
 
--- The panel's tab in the scheduled-agents session: session_id, window_id (nil when there's no such tab or session).
+-- The panel's tab in the scheduled-agents session: session_id, window_id, and its kind ("plugin" or "shell"); nil
+-- for what isn't there.
 function M.find_panel(cfg)
   local session = find_session(cfg.session_label)
   if not session then return nil end
   local ws = windows(session) or {}
   for _, w in ipairs(ws) do
-    if w.label == M.PANEL_LABEL then return session, w.window_id end
+    if w.label == M.PANEL_LABEL then return session, w.window_id, w.flavor == M.PANEL_FLAVOR and "plugin" or "shell" end
   end
   return session, nil
 end
 
--- Opens the status panel as the first tab of the scheduled-agents session, unless it's already open. Returns
--- session_id, window_id, and whether it opened a new one; or nil and an error.
-function M.open_panel(cfg)
-  local session, window = M.find_panel(cfg)
-  if window then return session, window, false end
+-- The panel as a block plugin (bin/rex-agents-plugin, which setup{} declares once it's built): its name in
+-- rex.plugin{}, and the block type it offers.
+M.PLUGIN_NAME = "rex-agent-scheduler"
+M.PANEL_CREATOR = "com.github.jamespatedev.agents"
+M.PANEL_FLAVOR = M.PANEL_CREATOR .. ".panel"
+
+-- Whether Rex offers the plugin's panel now: "ok", "starting" (declared, not running yet), or nil.
+function M.plugin_state()
+  local r = rex.call("block_creator.list", {})
+  for _, c in ipairs(r and r.creators or {}) do
+    if c.name == M.PANEL_CREATOR then
+      if not c.availability then return "ok" end
+      return c.availability.state == "starting" and "starting" or nil
+    end
+  end
+  return nil
+end
+
+-- The block to show the panel in: the plugin's when Rex offers it (waiting up to wait seconds for it to start, when
+-- setup{} declared it), else a terminal running bin/rex-agents-panel.
+function M.panel_layout(cfg, wait)
+  if cfg.panel_kind ~= "shell" then
+    local state = M.plugin_state()
+    -- Right after the server starts, the plugin may not have said hello yet.
+    local tries = cfg.panel_kind == "plugin" and (wait or 0) or 0
+    while state ~= "ok" and tries > 0 do
+      rex.exec({ "sleep", "1" })
+      tries = tries - 1
+      state = M.plugin_state()
+    end
+    if state == "ok" then return { block = { flavor = M.PANEL_FLAVOR } }, "plugin" end
+  end
   local argv = { cfg.repo .. "/bin/rex-agents-panel", "agents_dir=" .. cfg.agents_dir, "state_dir=" .. cfg.state_dir,
     "session=" .. cfg.session_label }
   local env = {}
   if cfg.server and cfg.server ~= "" then env.REX_SERVER = cfg.server end
-  local layout = { block = { flavor = SHELL_FLAVOR, options = { command = argv, env = env } } }
+  return { block = { flavor = SHELL_FLAVOR, options = { command = argv, env = env } } }, "shell"
+end
+
+-- Opens the status panel as the first tab of the scheduled-agents session, unless it's already open. Returns
+-- session_id, window_id, and whether it opened a new one; or nil and an error. wait: seconds to wait for the
+-- plugin to start (see panel_layout).
+--
+-- A panel of the other kind is replaced: the shell panel once the plugin is built, and the plugin's after it's gone
+-- (its block would only say that it's unavailable).
+function M.open_panel(cfg, wait)
+  local session, window, kind = M.find_panel(cfg)
+  local layout, want = M.panel_layout(cfg, wait)
+  if window and kind == want then return session, window, false end
+  -- A plugin panel whose plugin is (re)starting comes back by itself.
+  if window and kind == "plugin" and cfg.panel_kind ~= "shell" and M.plugin_state() == "starting" then
+    return session, window, false
+  end
   if session then
     local ws = windows(session) or {}
     local w, err = rex.call("session.new_window", {
@@ -76,6 +122,7 @@ function M.open_panel(cfg)
       rex.call("session.move_window", { session_id = session, window_id = w.window_id,
         before_window_id = ws[1].window_id })
     end
+    if window then rex.call("block.close", { session_id = session, window_id = window }) end
     return session, w.window_id, true
   end
   local s, err = rex.call("session.create", {

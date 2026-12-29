@@ -180,7 +180,7 @@ if not ping() then error("can't reach the Rex server", 0) end
 log(string.format("started: agents in %s, state in %s, runs in the %q session", cfg.agents_dir, cfg.state_dir,
   cfg.session_label))
 if cfg.panel then
-  local session, err, opened = runner.open_panel(cfg)
+  local session, err, opened = runner.open_panel(cfg, 20)
   if not session then log("couldn't open the status panel: " .. tostring(err))
   elseif opened then log("opened the status panel") end
 end

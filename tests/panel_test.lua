@@ -15,6 +15,24 @@ return function(t)
     return { agents = agents, errors = errors or {}, scheduler = { running = running ~= false, last_tick = now } }
   end
 
+  t.test("panel options", function()
+    local config = require("rex_agent_scheduler.config")
+    local cfg = config.build({}, "/repo")
+    t.eq(cfg.panel, true)
+    t.eq(cfg.panel_kind, "auto")
+    t.eq(cfg.plugin, "/repo/bin/rex-agents-plugin")
+    cfg = config.build({ panel = false }, "/repo")
+    t.eq(cfg.panel, false)
+    t.eq(cfg.panel_kind, "auto")
+    cfg = config.build({ panel = "false" }, "/repo") -- from the scheduler's arguments
+    t.eq(cfg.panel, false)
+    cfg = config.build({ panel = "shell" }, "/repo")
+    t.eq(cfg.panel, true)
+    t.eq(cfg.panel_kind, "shell")
+    t.eq(config.build({ panel_kind = "plugin" }, "/repo").panel_kind, "plugin")
+    t.eq(config.build({ panel = "shell", panel_kind = "plugin" }, "/repo").panel_kind, "shell")
+  end)
+
   t.test("agent states", function()
     t.eq(status.agent_state(agent("a")), "new")
     t.eq(status.agent_state(agent("a", { last = { status = "done" } })), "ok")

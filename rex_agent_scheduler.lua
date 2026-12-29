@@ -6,8 +6,12 @@
 -- setup{} defines the actions below and starts the scheduler (scheduler.lua) in the background. Options, all
 -- optional: agents_dir (default ~/.config/rex/agents), state_dir (default ~/.local/state/rex-agent-scheduler),
 -- session (default "scheduled-agents"), server (this server's address, when it isn't rex's default), max_parallel (at
--- most this many runs at once), panel (false: don't open the status panel when the scheduler starts), start (false:
--- define the actions only).
+-- most this many runs at once), panel (false: don't open the status panel when the scheduler starts; "shell": use the
+-- shell panel even when the plugin is built), start (false: define the actions only).
+--
+-- The status panel is a Rex block type when bin/rex-agents-plugin is built (`go build -o bin/rex-agents-plugin
+-- ./cmd/rex-agents-plugin`): setup{} declares it with rex.plugin{}. Without it, the panel is bin/rex-agents-panel in
+-- a terminal.
 --
 -- Actions (command palette, keys, or `rex do NAME key=value`):
 --   agents            Scheduled Agents…: pick an agent, then run now, pause/resume, history, edit, show its tab.
@@ -325,12 +329,34 @@ function M.start(cfg)
   if cfg.server then argv[#argv + 1] = "server=" .. cfg.server end
   if cfg.max_parallel > 0 then argv[#argv + 1] = "max_parallel=" .. cfg.max_parallel end
   if not cfg.panel then argv[#argv + 1] = "panel=false" end
+  argv[#argv + 1] = "panel_kind=" .. cfg.panel_kind
   local r, err = rex.exec(argv, { timeout = 10 })
   if not r then return nil, tostring(err) end
   if not r.ok then
     return nil, string.format("%s failed (exit %s): %s", cfg.starter, tostring(r.code), (r.stderr or ""):gsub("%s+$", ""))
   end
   return true
+end
+
+-- Declares the status panel's block plugin (bin/rex-agents-plugin), once it's built, and settles cfg.panel_kind:
+-- "plugin", or "shell" (bin/rex-agents-panel in a terminal) when it isn't built, Rex has no rex.plugin, or setup{
+-- panel = "shell" } asked for it.
+local function declare_plugin(cfg)
+  if cfg.panel_kind == "shell" then return end
+  if not rex.plugin or not store.sh('[ -x "$1" ]', cfg.plugin) then
+    cfg.panel_kind = "shell"
+    return
+  end
+  local settings = { repo = cfg.repo, agents_dir = cfg.agents_dir, state_dir = cfg.state_dir,
+    session = cfg.session_label }
+  if cfg.server then settings.server = cfg.server end
+  local ok, err = pcall(rex.plugin, { name = runner.PLUGIN_NAME, command = { cfg.plugin }, settings = settings })
+  if ok then
+    cfg.panel_kind = "plugin"
+  else
+    report("couldn't declare the status panel's plugin, so it's the shell panel: " .. tostring(err))
+    cfg.panel_kind = "shell"
+  end
 end
 
 -- Defines the actions and starts the scheduler. A failure is reported on the server's stderr (the server log) and
@@ -341,6 +367,7 @@ function M.setup(opts)
     local repo = opts.repo or config.repo_dir()
     local cfg = config.build(opts, repo)
     M.cfg = cfg
+    declare_plugin(cfg)
     define_actions(cfg)
     return cfg
   end)

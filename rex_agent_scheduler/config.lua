@@ -14,7 +14,10 @@ function M.default_agents_dir()
   return base .. "/rex/agents"
 end
 
--- opts: { agents_dir?, state_dir?, session?, server?, max_parallel?, panel? }; repo: this repository's directory.
+-- opts: { agents_dir?, state_dir?, session?, server?, max_parallel?, panel?, panel_kind? }; repo: this repository's
+-- directory. panel: false (don't open the status panel when the scheduler starts), "shell" (open the shell panel,
+-- even when the plugin is built), else open it. panel_kind: "plugin" or "shell", which setup{} works out; left out,
+-- the plugin's panel is used when Rex offers it.
 function M.build(opts, repo)
   opts = opts or {}
   local function nonempty(v) return v ~= nil and v ~= "" and v or nil end
@@ -26,6 +29,8 @@ function M.build(opts, repo)
     server = nonempty(opts.server),
     max_parallel = math.max(0, math.floor(tonumber(opts.max_parallel) or 0)), -- 0: no limit
     panel = opts.panel ~= false and opts.panel ~= "false", -- open the status panel when the scheduler starts
+    panel_kind = (opts.panel == "shell" and "shell") or nonempty(opts.panel_kind) or "auto",
+    plugin = repo .. "/bin/rex-agents-plugin", -- the panel as a block plugin, once built (see README.md)
     wrapper = repo .. "/bin/rex-agent-run",
     starter = repo .. "/bin/rex-agent-scheduler-start",
     scheduler = repo .. "/scheduler.lua",

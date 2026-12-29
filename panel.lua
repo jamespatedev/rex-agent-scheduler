@@ -1,4 +1,5 @@
--- panel.lua: draws the status panel once. bin/rex-agents-panel runs it in the panel's tab on each refresh and key:
+-- panel.lua: draws the status panel once. Both panels run it on each refresh and key: bin/rex-agents-panel (in a
+-- terminal tab) and bin/rex-agents-plugin (the panel as a Rex block type, cmd/rex-agents-plugin):
 --
 --   rex do panel.lua tmp=DIR [agents_dir=...] [state_dir=...] [width=80] [height=24] [selected=1]
 --     [view=details|history|next]

@@ -5,7 +5,8 @@
 Scheduled coding agents on your own machine or VM, run in Rex: each run opens as a Rex tab you can watch live and take
 over when it's stuck, with every schedule's next run, last result and history in one place.
 
-Status: early. The scheduler, run wrapper, actions and status panel work on a test server; not yet in daily use.
+Status: early. The scheduler, run wrapper, actions and status panel (both kinds) work on a test server; not yet in
+daily use.
 
 ## Why
 
@@ -15,7 +16,7 @@ history, and a stuck agent times out with nobody noticing.
 
 ## Install
 
-Clone the repo (no build step; it's Lua run by Rex, plus two POSIX shell scripts), then add two lines to the Rex
+Clone the repo (no build step needed; it's Lua run by Rex, plus POSIX shell scripts), then add two lines to the Rex
 server's `~/.config/rex/init.lua` (this example assumes the repo is at `~/github/rex-agent-scheduler`):
 
 ```lua
@@ -24,7 +25,18 @@ require("rex_agent_scheduler").setup{}
 ```
 
 Then `rex config reload` (or restart the server). `setup{}` defines the actions and starts the scheduler in the
-background; it starts again with every server start. Options, all optional:
+background; it starts again with every server start.
+
+Optionally, build the [status panel](#status-panel) as a Rex block type (needs Go 1.24 or later):
+
+```sh
+go build -o bin/rex-agents-plugin ./cmd/rex-agents-plugin
+```
+
+and `rex config reload` again. Rebuild after pulling changes to `cmd/`, then restart the plugin:
+`rex api call server.plugin_restart '{"name":"rex-agent-scheduler"}'`.
+
+Options, all optional:
 
 | Option | Default | |
 | --- | --- | --- |
@@ -33,11 +45,11 @@ background; it starts again with every server start. Options, all optional:
 | `session` | `scheduled-agents` | The Rex session the runs open in. |
 | `server` | rex's default | This server's address, if it doesn't listen on the default socket. |
 | `max_parallel` | `0` (no limit) | At most this many runs at once. A scheduled run that would go past it waits (in agent name order) and starts when a place frees up; waiting doesn't count as missed. "Run now" isn't limited. |
-| `panel` | `true` | `false`: don't open the [status panel](#status-panel) when the scheduler starts (the `agents_panel` action still opens it). |
+| `panel` | `true` | `false`: don't open the [status panel](#status-panel) when the scheduler starts (the `agents_panel` action still opens it). `"shell"`: use the shell panel even when the plugin is built. |
 | `start` | `true` | `false` defines the actions without starting the scheduler. |
 
-Needs: Rex (tested with 1.0.2-preview.2 and preview.3), `sh`, `base64`, `cksum`; `flock` where available (Linux), else a lock
-directory is used (macOS).
+Needs: Rex (tested with 1.0.2-preview.2 and preview.3, and 1.1.0-preview.4 for the plugin), `sh`, `base64`, `cksum`;
+`flock` where available (Linux), else a lock directory is used (macOS). Go 1.24 or later only to build the plugin.
 
 - **Time zone**: an agent without `tz:` runs on the Rex server's local time: its `TZ` variable, else the system's
   zone. Cloud VMs often run on UTC; give agents a `tz:`, or set the machine's zone
@@ -171,15 +183,34 @@ Command   sh -c 'echo hello'
 ↑↓ move  enter tab  r run  p pause  h history  n next  v screen  e edit  q quit
 ```
 
+The panel comes in two kinds, which show the same screen:
+
+- **The plugin panel**, a Rex block type of its own (`com.github.jamespatedev.agents.panel`), once
+  `bin/rex-agents-plugin` is built (see [Install](#install)). `setup{}` declares it with `rex.plugin{}`. It offers
+  actions for the app's command palette (category Scheduled Agents: Run Agent Now, Pause or Resume Agent,
+  Show Agent's Tab, Show Agent History, Show Upcoming Runs, Show Last Run's Screen, Edit Agent, Refresh the Panel),
+  and programs can call its methods: `rex block call -b BLOCK state`, `run_now '{"name":"ok"}'`, `select`, `view`,
+  `toggle_pause`, `show_tab`, `open_screen`, `edit`, `refresh`; or perform an action with
+  `rex do -b BLOCK com.github.jamespatedev.agents.history`. It keeps the selected agent and the view when the plugin
+  restarts.
+- **The shell panel**, `bin/rex-agents-panel` in a terminal tab: the fallback when the plugin isn't built, or with
+  `setup{ panel = "shell" }`.
+
+`agents_panel` replaces a panel of the other kind (the shell panel once the plugin is built, and the plugin panel
+after you go back to the shell one).
+
 - **Keys**: `↑`/`↓` (or `j`/`k`) pick an agent; `enter` switches to its latest run's tab; `r` runs it now; `p`
   pauses or resumes it; `h` and `n` show its history or upcoming runs below the table; `v` opens its last run's
-  saved screen in `$PAGER`; `e` edits its file in `$VISUAL`/`$EDITOR` (in the panel's own tab); `q` closes the
-  panel.
-- **In Rex's own UI**: the panel reports the combined health as Program Status (OSC 7501), so its tab header and the
-  session picker show it without opening the tab: `error` when the scheduler isn't running (no tick for 100 s), an
-  agent file has an error, or an agent's last run failed (and no retry is waiting); `working` while a run is in
-  progress; `idle` when all is well. Each agent also gets its own status record (id = the agent's name), for
-  terminals that list them. A report is sent only when it changes, so a failure doesn't re-notify every refresh.
+  saved screen in `$PAGER`; `e` edits its file in `$VISUAL`/`$EDITOR` (the shell panel uses its own tab; the plugin
+  panel opens a new tab); `q` closes the panel.
+- **In Rex's own UI** (shell panel only): the panel reports the combined health as Program Status (OSC 7501), so its
+  tab header and the session picker show it without opening the tab: `error` when the scheduler isn't running (no
+  tick for 100 s), an agent file has an error, or an agent's last run failed (and no retry is waiting); `working`
+  while a run is in progress; `idle` when all is well. Each agent also gets its own status record (id = the agent's
+  name), for terminals that list them. A report is sent only when it changes, so a failure doesn't re-notify every
+  refresh. Rex 1.1.0-preview.4 keeps no Program Status for plugin blocks, so the plugin panel sends the same reports
+  but the tab shows none; use `panel = "shell"` if you rely on them. Each run's own tab reports its status either
+  way, and `notify:` in the agent file is unaffected.
 - **Opening it**: the scheduler opens it when it starts, unless `setup{ panel = false }`; after `q`, run the
   `agents_panel` action (palette: Scheduled Agents: Status Panel), which also switches to it if it's open. A key:
   `rex.bind("shift+cmd+a", "agents_panel")` in init.lua.
@@ -215,9 +246,15 @@ show in that host's `scheduled-agents` session in the app as usual.
   whose next slot (after `agents/<name>/last`) has passed. A slot more than 5 minutes old when first seen counts as
   missed. It keeps one copy per state dir (a lock; a `rex config reload` doesn't start a second one) and exits when
   its server stops answering; the next server start launches a new one.
-- `bin/rex-agents-panel` is the status panel's tab: a loop that reads keys and, on each key or every 5 s, runs
-  `rex do panel.lua`, which draws the screen and reports Program Status. The scheduler writes `heartbeat` in the state
-  directory each tick, which is how the panel knows it's running.
+- `panel.lua` draws the status panel's screen once and reports Program Status. Both kinds of panel run it with
+  `rex do` on each key and every 5 s: `bin/rex-agents-panel` (a loop that reads keys in a terminal) and
+  `cmd/rex-agents-plugin` (Go, standard library only). The scheduler writes `heartbeat` in the state directory each
+  tick, which is how the panel knows it's running.
+- The plugin speaks Rex's block plugin protocol, which Rex doesn't document yet (its SDK is unpublished); the comments
+  in `cmd/rex-agents-plugin/protocol.go` and `terminal.go` describe what it relies on. In short: newline-delimited
+  JSON on two pipes (`hello`/`welcome`, then requests with replies and events with acks), and per block a terminal
+  stream on a Unix socket, framed as type, length and payload. Rex runs the terminal emulator, so the plugin writes
+  the same bytes the shell panel prints, and `rex capture`, `rex send-key` and the terminal methods work on its block.
 - `bin/rex-agent-run` runs in each tab: reports Program Status, runs the agent, watches for the end (Claude's own
   `done`), the timeout and silence, writes `result` and `screen.txt` to the run's folder, and leaves a shell.
 - `rex_agent_scheduler/`: `cron.lua` (parsing and next run, DST-aware), `agentfile.lua`, `harness.lua` (the harness table and its checks), `store.lua` (state files,
@@ -228,10 +265,13 @@ show in that host's `scheduled-agents` session in the app as usual.
 
 ```sh
 TZ=America/New_York rex do tests/run.lua
+go test ./...
 ```
 
 Unit tests for cron (including daylight saving), agent files, the harness table and its checks, state and history
 pruning, folding results, and the status panel (health, layout at several sizes, the Program Status reports). They need a Rex server to run `rex do` against but only touch a temporary directory.
+`go test ./...` tests the plugin: the protocol over real pipes and a Unix socket, keys, snapshots, and the actions,
+with a stand-in for the `rex` command (no Rex server).
 The daylight-saving tests are skipped in other time zones.
 
 `tests/check-harness-docs.sh` checks that every harness's docs page still loads (network; see Maintenance).
@@ -281,6 +321,12 @@ use. Check about once a month, when a harness ships a major version, or when a r
 
 An unattended agent doing this opens a pull request with its changes and doesn't merge it; if nothing changed, it
 reports that in one line.
+
+**After a Rex update**, check the plugin panel, since it relies on an undocumented protocol: `go test ./...`, then
+`rex api call server.status` lists the plugin, `rex block ls -s scheduled-agents` shows the panel `running` (not
+`unavailable`), and `rex capture -b BLOCK` shows its screen. The server log names a plugin that crashed or answered
+wrongly. If it broke, `setup{ panel = "shell" }` works around it while the plugin is fixed. Also check whether Rex
+has published its block plugin SDK or docs, or started keeping Program Status for plugin blocks.
 
 ## License
 

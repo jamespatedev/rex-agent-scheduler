@@ -25,6 +25,17 @@ jobs:
             sh -n "$f" && dash -n "$f"
           done
 
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Plugin (format, vet, tests, build)
+        run: |
+          test -z "$(gofmt -l cmd)" || { gofmt -l cmd; exit 1; }
+          go vet ./...
+          go test -race ./...
+          go build -o bin/rex-agents-plugin ./cmd/rex-agents-plugin
+
       # `rex do` starts a Rex server for the tests; they only touch a temporary directory.
       - name: Unit tests (New York, with the daylight saving tests)
         run: TZ=America/New_York rex do tests/run.lua
