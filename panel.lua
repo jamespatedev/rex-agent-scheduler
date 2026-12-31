@@ -2,12 +2,15 @@
 -- terminal tab) and bin/rex-agents-plugin (the panel as a Rex block type, cmd/rex-agents-plugin):
 --
 --   rex do panel.lua tmp=DIR [agents_dir=...] [state_dir=...] [width=80] [height=24] [selected=1]
---     [view=details|history|next]
+--     [view=details|history|next] [label=1]
 --
 -- It prints the screen and reports the agents' combined health as Program Status (OSC 7501), on the panel's own
 -- record and one record per agent, only when it changes. It leaves the panel's state in DIR: names (one line per
 -- agent: name, paused 0/1, file, last run's screen, its tab's session and window, tab-separated), status and records (what was last reported). DIR/note
 -- holds a line to show under the table (the result of the last key).
+--
+-- label=1 (the plugin panel, whose Program Status Rex doesn't keep): the panel's tab label carries the health
+-- instead ("≡ Agents ✗" on an error, "≡ Agents …" while a run is going), set only when it changes (DIR/label).
 
 local src = debug.getinfo(1, "S").source:gsub("^@", "")
 local repo = rex.args.repo or src:match("^(.*)/[^/]+$") or "."
@@ -132,6 +135,16 @@ for id in pairs(before) do
   if not now_ids[id] then out[#out + 1] = "\27]7501;state=clear:id=" .. id .. "\27\\" end
 end
 store.write(tmp .. "/records", table.concat(recs, "\n") .. "\n")
+
+if tostring(rex.args.label) == "1" then
+  local want = runner.panel_label(health.state)
+  if want ~= store.read(tmp .. "/label") then
+    local session, window = runner.find_panel(cfg)
+    if window and rex.call("session.set_window_label", { session_id = session, window_id = window, label = want }) then
+      store.write(tmp .. "/label", want)
+    end
+  end
+end
 
 io.write(table.concat(out), "\27[H", table.concat(lines, "\27[K\r\n"), "\27[K\27[J")
 io.stdout:flush()

@@ -6,6 +6,8 @@
 #
 #  - reports Program Status (OSC 7501) on the terminal: working, then done or error, so Rex shows the run in tab
 #    headers, the session picker, the sidebar's Activity view and notifications;
+#  - runs PRECHECK first, if set (with `sh -c`, in the run's directory and environment, input from /dev/null); if it
+#    exits non-zero the agent isn't started and the run fails with reason=precheck and the end of its output;
 #  - runs the agent with the prompt as its last argument, or in place of a `{prompt}` word in the command
 #    (`{prompt_file}` is replaced by the prompt file's path, and then the prompt isn't added); PROMPT and PROMPT_FILE
 #    are in its environment too. claude also gets a name and a session id (for `claude --resume`);
@@ -29,6 +31,7 @@ APP=rex-agent-scheduler
 [ "$PRESET" = claude ] && APP=claude-code
 
 tty_path=$(tty 2>/dev/null) || tty_path=/dev/tty
+tty_path=${REX_AGENT_TTY:-$tty_path} # the tests send status reports to /dev/null
 echo $$ >"$run_dir/pid"
 
 rexq() { rex --autostart=false "$@"; }
@@ -50,7 +53,7 @@ human() { # seconds -> 45s, 12m, 1h05m
   else printf '%dh%02dm\n' $((s / 3600)) $(((s % 3600) / 60)); fi
 }
 
-# finish STATUS EXIT_CODE MESSAGE: writes the result once (the first caller wins), saves the final screen and
+# finish STATUS EXIT_CODE MESSAGE [REASON]: writes the result once (the first caller wins), saves the final screen and
 # reports done or error.
 finish() {
   mkdir "$run_dir/result.lock" 2>/dev/null || return 1
@@ -65,6 +68,7 @@ finish() {
     echo "ended_at=$(date +%s)"
     echo "message=$msg"
     echo "agent_session=${agent_session:-}"
+    echo "reason=${4:-}"
   } >"$run_dir/result.tmp" && mv "$run_dir/result.tmp" "$run_dir/result"
   if [ "$1" = done ]; then status done "$NAME: $msg"; else status error "$NAME: $msg"; fi
 }
@@ -125,6 +129,27 @@ watchdog &
 watchdog_pid=$!
 
 prompt=$(cat "$PROMPT_FILE")
+
+# The precheck: when it fails, the agent isn't started.
+if [ -n "${PRECHECK:-}" ]; then
+  printf '\033[2mrex-agent-scheduler: precheck: %s\033[0m\n' "$PRECHECK"
+  out="$run_dir/precheck.txt"
+  PROMPT=$prompt PROMPT_FILE=$PROMPT_FILE sh -c "$PRECHECK" >"$out" 2>&1 </dev/null
+  code=$?
+  cat "$out"
+  if [ "$code" -ne 0 ] && [ ! -e "$run_dir/result" ]; then
+    kill "$watchdog_pid" 2>/dev/null
+    # The last 5 lines, on one line, at most 400 bytes.
+    tail_text=$(tail -n 5 "$out" | tr '\n\r\t' '   ' | sed 's/  */ /g; s/^ //; s/ $//' | head -c 400)
+    finish failed "$code" "precheck exited with status $code${tail_text:+: $tail_text}" precheck
+  fi
+  [ "${KEEP_SCREEN:-true}" = false ] && rm -f "$out"
+  if [ -e "$run_dir/result" ]; then # failed, or timed out while the precheck ran
+    printf '\n\033[2mrex-agent-scheduler: %s: the precheck exited with status %s; the agent was not started.\033[0m\n' \
+      "$NAME" "$code"
+    exec "${SHELL:-/bin/sh}" -i
+  fi
+fi
 eval "set -- $AGENT"
 # {prompt} and {prompt_file} words are replaced; without either, the prompt goes last.
 placed=0

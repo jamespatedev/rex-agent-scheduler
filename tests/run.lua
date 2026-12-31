@@ -14,6 +14,8 @@ require("cron_test")(t)
 require("agentfile_test")(t)
 require("harness_test")(t)
 require("store_test")(t)
+require("missed_test")(t)
+require("precheck_test")(t, repo)
 require("panel_test")(t)
 
 local passed, failed = t.summary()

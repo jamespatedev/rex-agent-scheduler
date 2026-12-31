@@ -44,8 +44,22 @@ local function windows(session_id)
 end
 M.windows = windows
 
--- The status panel's tab. Agent names start with a letter or digit, so no agent's tab can have this label.
+-- The status panel's tab. Agent names start with a letter or digit, so no agent's tab can have this label. The
+-- plugin panel adds its health after a space ("≡ Agents ✗"; see panel_label).
 M.PANEL_LABEL = "≡ Agents"
+
+-- Whether a tab's label is the panel's, with or without its health.
+function M.is_panel_label(label)
+  return label == M.PANEL_LABEL or (label or ""):sub(1, #M.PANEL_LABEL + 1) == M.PANEL_LABEL .. " "
+end
+
+-- The plugin panel's label for the combined health: Rex keeps no Program Status for plugin blocks, so the label
+-- carries it instead.
+function M.panel_label(state)
+  if state == "error" then return M.PANEL_LABEL .. " ✗" end
+  if state == "working" then return M.PANEL_LABEL .. " …" end
+  return M.PANEL_LABEL
+end
 
 -- The panel's tab in the scheduled-agents session: session_id, window_id, and its kind ("plugin" or "shell"); nil
 -- for what isn't there.
@@ -54,7 +68,7 @@ function M.find_panel(cfg)
   if not session then return nil end
   local ws = windows(session) or {}
   for _, w in ipairs(ws) do
-    if w.label == M.PANEL_LABEL then return session, w.window_id, w.flavor == M.PANEL_FLAVOR and "plugin" or "shell" end
+    if M.is_panel_label(w.label) then return session, w.window_id, w.flavor == M.PANEL_FLAVOR and "plugin" or "shell" end
   end
   return session, nil
 end
@@ -167,6 +181,7 @@ function M.start(cfg, agent, trigger, scheduled_for, attempt)
     { "PROMPT_FILE", run_dir .. "/prompt.md" },
     { "STARTED_AT", now },
     { "KEEP_SCREEN", agent.keep_screen == false and "false" or "true" },
+    { "PRECHECK", agent.precheck or "" },
   })
 
   -- One tab per agent: close the previous run's tab (by id, and any tab with the agent's name, which also catches
@@ -298,6 +313,7 @@ function M.fold(cfg, name, agent, now)
     status = result.status,
     exit_code = tonumber(result.exit_code),
     message = result.message,
+    reason = result.reason ~= "" and result.reason or nil,
     agent_session = result.agent_session ~= "" and result.agent_session or nil,
     run_dir = run_dir,
     screen = store.exists(run_dir .. "/screen.txt") and (run_dir .. "/screen.txt") or nil,
@@ -347,12 +363,14 @@ function M.stop(cfg, agent, why, now)
   return M.fold(cfg, agent.name, agent, now)
 end
 
--- Records a slot that was not run (missed with `missed: skip`, or the previous run still going).
-function M.record_skip(cfg, agent, scheduled_for, why, now)
+-- Records a slot that was not run: reason "missed" (missed: skip, or older than missed_within) or "overlap" (the
+-- previous run still going).
+function M.record_skip(cfg, agent, scheduled_for, why, now, reason)
   local st = store.agent(cfg.state_dir, agent.name)
   local entry = {
     run_id = store.new_run_id(now) .. "-skipped", name = agent.name, trigger = "schedule",
     scheduled_for = scheduled_for, started_at = now, ended_at = now, duration = 0, status = "skipped", message = why,
+    reason = reason,
   }
   st.append(entry)
   st.prune(now)

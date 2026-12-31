@@ -94,7 +94,9 @@ You are the weekly dependency agent. ...
 | `tz` | the server's zone | Time zone the schedule is read in, an IANA name such as `America/New_York`; daylight saving time is handled (a time that doesn't exist that day is skipped, one that happens twice runs once). The run's tab gets it as `TZ`. Uses the system's zone files through `zdump`. |
 | `timeout` | `2h` | After this the run is marked failed (`timeout`); the agent is left running in its tab. `90m`, `1h30m`, `45s`, `1d`; a bare number is minutes. |
 | `idle` | `10m` | For agents other than Claude: after this long with no change on screen, the tab is marked blocked (waiting for input). |
-| `missed` | `once` | Runs missed while the server was off or asleep: `once` runs once when the scheduler is back; `skip` records them as skipped. |
+| `missed` | `once` | Runs missed while the server was off or asleep: `once` runs once when the scheduler is back; `skip` records them as skipped. A run counts as missed when it is more than 5 minutes late when the scheduler first sees it. |
+| `missed_within` | none | With `missed: once`: catch a missed run up only if it is still within this long of its due time (`2h`, `90m`); an older one is recorded as skipped, with the reason in the history. Only the latest missed run counts, however many were missed. Unset: caught up however late. A run under 5 minutes late always runs. |
+| `precheck` | none | A command run with `sh -c` before the agent, in the run's directory and environment (input from `/dev/null`); e.g. `test -d .git && git fetch -q`. If it exits non-zero the agent isn't started and the run fails with reason `precheck` and the last 5 lines of its output (in the history, so don't let it print secrets); `notify` and `retries` apply as for any failure. It counts toward `timeout`. |
 | `notify` | `failure` | When to run `notify_command`: `always`, `failure`, `never`. |
 | `notify_command` | none | Runs as `CMD "<name>: <status>" "<message>"`, with `REX_AGENT_NAME`, `REX_AGENT_STATUS`, `REX_AGENT_EXIT_CODE` and `REX_AGENT_RUN_DIR` set. Rex's own alerts (below) don't need it. |
 | `keep_screen` | `true` | `false`: don't save the run's final screen (`screen.txt`). See [Security](#security). |
@@ -152,7 +154,9 @@ not listed here (or a script) just gets the prompt as its last argument; if it r
 - **History** per agent: `runs.jsonl` (start, end, duration, status, exit code, trigger, Claude session id) and each
   run's final screen (last 500 lines), for the last 30 runs within 90 days. Statuses: `done`, `failed`, `timeout`,
   `interrupted` (the tab closed or the server restarted mid-run), `replaced` (`overlap: replace`), `skipped`.
-  Triggers: `schedule`, `missed`, `retry`, `manual`.
+  Triggers: `schedule`, `missed`, `retry`, `manual`. A `reason` says why when it isn't plain from the status:
+  `precheck` (a failed precheck), `missed` (skipped by `missed: skip` or `missed_within`), `overlap` (skipped
+  because the previous run was still going).
 - **Retries**: with `retries: N`, a scheduled run that fails or times out runs again after `retry_delay`, up to N
   more times; the history shows each attempt, and `notify_command` runs once, when no retry is left. A new slot
   coming due replaces a retry still waiting; pausing cancels it.
@@ -203,13 +207,15 @@ after you go back to the shell one).
   pauses or resumes it; `h` and `n` show its history or upcoming runs below the table; `v` opens its last run's
   saved screen in `$PAGER`; `e` edits its file in `$VISUAL`/`$EDITOR` (the shell panel uses its own tab; the plugin
   panel opens a new tab); `q` closes the panel.
-- **In Rex's own UI** (shell panel only): the panel reports the combined health as Program Status (OSC 7501), so its
+- **In Rex's own UI**: the shell panel reports the combined health as Program Status (OSC 7501), so its
   tab header and the session picker show it without opening the tab: `error` when the scheduler isn't running (no
   tick for 100 s), an agent file has an error, or an agent's last run failed (and no retry is waiting); `working`
   while a run is in progress; `idle` when all is well. Each agent also gets its own status record (id = the agent's
   name), for terminals that list them. A report is sent only when it changes, so a failure doesn't re-notify every
-  refresh. Rex 1.1.0-preview.4 keeps no Program Status for plugin blocks, so the plugin panel sends the same reports
-  but the tab shows none; use `panel = "shell"` if you rely on them. Each run's own tab reports its status either
+  refresh. Rex 1.1.0-preview.4 keeps no Program Status for plugin blocks, so the plugin panel puts the health in
+  its tab's label instead: `≡ Agents ✗` on an error, `≡ Agents …` while a run is going, plain `≡ Agents` otherwise.
+  The session picker shows the label, but a label change doesn't notify you and there are no per-agent records; use
+  `panel = "shell"` if you rely on them. Each run's own tab reports its status either
   way, and `notify:` in the agent file is unaffected.
 - **Opening it**: the scheduler opens it when it starts, unless `setup{ panel = false }`; after `q`, run the
   `agents_panel` action (palette: Scheduled Agents: Status Panel), which also switches to it if it's open. A key:
@@ -255,9 +261,9 @@ show in that host's `scheduled-agents` session in the app as usual.
   JSON on two pipes (`hello`/`welcome`, then requests with replies and events with acks), and per block a terminal
   stream on a Unix socket, framed as type, length and payload. Rex runs the terminal emulator, so the plugin writes
   the same bytes the shell panel prints, and `rex capture`, `rex send-key` and the terminal methods work on its block.
-- `bin/rex-agent-run` runs in each tab: reports Program Status, runs the agent, watches for the end (Claude's own
+- `bin/rex-agent-run` runs in each tab: reports Program Status, runs the precheck and then the agent, watches for the end (Claude's own
   `done`), the timeout and silence, writes `result` and `screen.txt` to the run's folder, and leaves a shell.
-- `rex_agent_scheduler/`: `cron.lua` (parsing and next run, DST-aware), `agentfile.lua`, `harness.lua` (the harness table and its checks), `store.lua` (state files,
+- `rex_agent_scheduler/`: `cron.lua` (parsing and next run, DST-aware), `missed.lua` (catching up or skipping a missed run), `agentfile.lua`, `harness.lua` (the harness table and its checks), `store.lua` (state files,
   history, pruning), `runner.lua` (opening tabs, folding results), `status.lua` (each agent's state and the combined
   health), `panel.lua` (the panel's layout), `config.lua`.
 
@@ -268,7 +274,7 @@ TZ=America/New_York rex do tests/run.lua
 go test ./...
 ```
 
-Unit tests for cron (including daylight saving), agent files, the harness table and its checks, state and history
+Unit tests for cron (including daylight saving), agent files, the panel block's pure parts and the panel's data, missed runs (`missed`, `missed_within`), the precheck (through the real run wrapper, with a stand-in agent), the harness table and its checks, state and history
 pruning, folding results, and the status panel (health, layout at several sizes, the Program Status reports). They need a Rex server to run `rex do` against but only touch a temporary directory.
 `go test ./...` tests the plugin: the protocol over real pipes and a Unix socket, keys, snapshots, and the actions,
 with a stand-in for the `rex` command (no Rex server).

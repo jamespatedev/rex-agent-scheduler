@@ -33,6 +33,16 @@ return function(t)
     t.eq(config.build({ panel = "shell", panel_kind = "plugin" }, "/repo").panel_kind, "shell")
   end)
 
+  t.test("panel tab label", function()
+    local runner = require("rex_agent_scheduler.runner")
+    t.eq(runner.panel_label("error"), "≡ Agents ✗")
+    t.eq(runner.panel_label("working"), "≡ Agents …")
+    t.eq(runner.panel_label("idle"), "≡ Agents")
+    for _, l in ipairs({ "≡ Agents", "≡ Agents ✗", "≡ Agents …" }) do t.eq(runner.is_panel_label(l), true) end
+    for _, l in ipairs({ "≡ Agentsx", "≡ Agent", "nightly", "" }) do t.eq(runner.is_panel_label(l), false) end
+    t.eq(runner.is_panel_label(nil), false)
+  end)
+
   t.test("agent states", function()
     t.eq(status.agent_state(agent("a")), "new")
     t.eq(status.agent_state(agent("a", { last = { status = "done" } })), "ok")

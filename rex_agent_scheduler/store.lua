@@ -6,7 +6,7 @@
 --   agents/<name>/current       the id of the run in progress (no result folded into history yet)
 --   agents/<name>/runs.jsonl    history, oldest first, one JSON object per run
 --   agents/<name>/runs/<id>/    one run: run.vars and prompt.md (for the wrapper), run.json (start), pid, result,
---                               screen.txt (the final screen)
+--                               screen.txt (the final screen), precheck.txt (the precheck's output)
 --
 -- Uses rex.exec and rex.json, so it works in init.lua and in `rex do` scripts.
 

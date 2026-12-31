@@ -6,7 +6,8 @@
 -- which runs one copy per state dir. Every 30 s it reads the agent files, folds finished runs into history, and
 -- starts the agents that are due. An agent is due when a schedule slot has passed since the last one it handled
 -- (agents/<name>/last), so slots missed while the scheduler wasn't running are caught up once (missed: once) or
--- skipped (missed: skip). It exits when its Rex server stops answering; the server's next start launches a new one.
+-- skipped (missed: skip, or older than missed_within): see rex_agent_scheduler/missed.lua. It exits when its Rex
+-- server stops answering; the server's next start launches a new one.
 
 -- This file's directory. (Under `rex do` the chunk's source is the script's path, without Lua's usual "@".)
 local src = debug.getinfo(1, "S").source:gsub("^@", "")
@@ -15,6 +16,7 @@ package.path = repo .. "/?.lua;" .. package.path
 
 local config = require("rex_agent_scheduler.config")
 local cron = require("rex_agent_scheduler.cron")
+local missed = require("rex_agent_scheduler.missed")
 local runner = require("rex_agent_scheduler.runner")
 local status = require("rex_agent_scheduler.status")
 local store = require("rex_agent_scheduler.store")
@@ -114,27 +116,19 @@ local function handle(a, now)
   if now < ready then return end -- jitter: not yet
 
   local trigger = "schedule"
-  local late = (waiting[a.name] or now) - ready
-  if late > GRACE then
-    local why
-    if n == 1 then
-      why = string.format("missed the run due %s while the scheduler wasn't running", when(slot, a))
-    else
-      why = string.format("missed %s runs, the last due %s, while the scheduler wasn't running",
-        n >= 1000 and "1000+" or tostring(n), when(slot, a))
-    end
-    if a.missed == "skip" then
-      st.set_last(now)
-      runner.record_skip(cfg, a, slot, why, now)
-      return
-    end
+  local action, why = missed.decide(a, slot, n, waiting[a.name] or now, ready, GRACE)
+  if action == "skip" then
+    st.set_last(now)
+    runner.record_skip(cfg, a, slot, why, now, "missed")
+    return
+  elseif action == "run" then
     log(a.name .. ": " .. why .. "; running it now (missed: once)")
     trigger = "missed"
   end
   if st.current() then
     if a.overlap ~= "replace" then
       st.set_last(now)
-      runner.record_skip(cfg, a, slot, "the previous run (" .. st.current() .. ") was still in progress", now)
+      runner.record_skip(cfg, a, slot, "the previous run (" .. st.current() .. ") was still in progress", now, "overlap")
       return
     end
     runner.stop(cfg, a, "replaced by the run due " .. when(slot, a), now)

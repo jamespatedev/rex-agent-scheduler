@@ -43,12 +43,23 @@ unset REX_BLOCK REX_SESSION REX_CLIENT
 rexargs="--autostart=false"
 [ -n "$server" ] && rexargs="$rexargs -S $server"
 
+# The scheduler runs in the background so a stop signal reaches this script at once (sh runs traps only between
+# commands); stopping this script stops the scheduler too, before the lock is released.
+child=""
+stop_child() { [ -n "$child" ] && kill "$child" 2>/dev/null; child=""; }
+trap 'stop_child; exit 143' TERM
+trap 'stop_child; exit 130' INT
+trap 'stop_child; exit 129' HUP
+
 run() {
   i=0
   while :; do
     # shellcheck disable=SC2086
-    rex $rexargs do "$here/scheduler.lua" repo="$here" "$@"
+    rex $rexargs do "$here/scheduler.lua" repo="$here" "$@" &
+    child=$!
+    wait "$child"
     code=$?
+    child=""
     # 4: no server answering yet (init.lua runs before the server listens).
     [ "$code" -eq 4 ] || return "$code"
     i=$((i + 1))
@@ -79,6 +90,6 @@ else
     sleep 2
   done
   echo $$ >"$lock.d/pid"
-  trap 'rm -rf "$lock.d"' EXIT INT TERM
+  trap 'stop_child; rm -rf "$lock.d"' EXIT
   run "$@"
 fi

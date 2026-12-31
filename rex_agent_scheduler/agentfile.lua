@@ -36,7 +36,7 @@ M.DEFAULTS = {
 local KEYS = {
   schedule = true, agent = true, dir = true, timeout = true, missed = true, notify = true,
   notify_command = true, idle = true, tz = true, description = true, keep_screen = true,
-  retries = true, retry_delay = true, overlap = true, jitter = true,
+  retries = true, retry_delay = true, overlap = true, jitter = true, missed_within = true, precheck = true,
 }
 
 local ENUMS = {
@@ -148,6 +148,17 @@ function M.parse(text, name, path)
   if not retry_delay then return nil, where .. ": retry_delay: " .. rerr end
   local jitter, jerr = M.duration(fm.jitter)
   if not jitter then return nil, where .. ": jitter: " .. jerr end
+  local missed_within
+  if fm.missed_within and fm.missed_within ~= "" then
+    local merr
+    missed_within, merr = M.duration(fm.missed_within)
+    if not missed_within then return nil, where .. ": missed_within: " .. merr end
+    if missed_within <= 0 then return nil, where .. ": missed_within must be longer than 0" end
+    if fm.missed == "skip" then
+      return nil, where .. ": missed_within has no effect with missed: skip (every missed run is skipped)"
+    end
+  end
+  if fm.precheck == "" then fm.precheck = nil end
   if body == "" then return nil, where .. ": the prompt (the text after the frontmatter) is empty" end
   local ok, herr = harness.check(fm.agent)
   if not ok then return nil, where .. ": agent: " .. herr end
@@ -172,6 +183,8 @@ function M.parse(text, name, path)
     retry_delay = retry_delay,
     overlap = fm.overlap,
     jitter = jitter,
+    missed_within = missed_within,
+    precheck = fm.precheck,
     prompt = body,
   }
 end

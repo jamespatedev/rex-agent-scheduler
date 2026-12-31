@@ -284,7 +284,8 @@ func (b *block) draw() {
 	os.WriteFile(filepath.Join(b.tmp, "note"), []byte(note+"\n"), 0o600)
 	set := b.p.set
 	args := []string{"do", filepath.Join(set.Repo, "panel.lua"), "repo=" + set.Repo, "tmp=" + b.tmp,
-		"width=" + strconv.Itoa(cols), "height=" + strconv.Itoa(rows), "selected=" + strconv.Itoa(sel), "view=" + view}
+		"width=" + strconv.Itoa(cols), "height=" + strconv.Itoa(rows), "selected=" + strconv.Itoa(sel), "view=" + view,
+		"label=1"}
 	for k, v := range map[string]string{"agents_dir": set.AgentsDir, "state_dir": set.StateDir, "session": set.Session} {
 		if v != "" {
 			args = append(args, k+"="+v)

@@ -69,6 +69,25 @@ return function(t)
     t.fails("jitter: bad duration", agentfile.parse("---\nschedule: '@daily'\njitter: soon\n---\nHi\n", "x"))
   end)
 
+  t.test("missed_within and precheck", function()
+    local a = assert(agentfile.parse(
+      "---\nschedule: '@daily'\nmissed_within: 2h\nprecheck: test -d .git && git fetch -q\n---\nHi\n", "x"))
+    t.eq(a.missed_within, 7200)
+    t.eq(a.precheck, "test -d .git && git fetch -q", "an unquoted command is kept whole")
+    local d = assert(agentfile.parse("---\nschedule: '@daily'\n---\nHi\n", "x"))
+    t.eq(d.missed_within, nil, "unset: missed runs are caught up however late")
+    t.eq(d.precheck, nil)
+    t.eq(assert(agentfile.parse("---\nschedule: '@daily'\nmissed_within: 90\n---\nHi\n", "x")).missed_within,
+      5400, "a bare number is minutes")
+    t.eq(assert(agentfile.parse("---\nschedule: '@daily'\nprecheck: ''\n---\nHi\n", "x")).precheck, nil)
+    t.fails("missed_within: bad duration",
+      agentfile.parse("---\nschedule: '@daily'\nmissed_within: a while\n---\nHi\n", "x"))
+    t.fails("missed_within must be longer than 0",
+      agentfile.parse("---\nschedule: '@daily'\nmissed_within: 0\n---\nHi\n", "x"))
+    t.fails("missed_within has no effect with missed: skip",
+      agentfile.parse("---\nschedule: '@daily'\nmissed: skip\nmissed_within: 1h\n---\nHi\n", "x"))
+  end)
+
   t.test("keep_screen", function()
     t.eq(assert(agentfile.parse("---\nschedule: '@daily'\nkeep_screen: false\n---\nHi\n", "x")).keep_screen, false)
     t.fails("keep_screen must be one of false, true", agentfile.parse("---\nschedule: '@daily'\nkeep_screen: no\n---\nHi\n", "x"))
