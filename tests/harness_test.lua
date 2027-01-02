@@ -24,7 +24,8 @@ return function(t)
 
   t.test("interactive forms are errors", function()
     for _, cmd in ipairs({ "codex", "codex --full-auto", "gemini", "opencode", "agent --force", "copilot",
-      "amp", "pi", "qwen", "droid", "goose run", "goose -t", "crush", "kilo", "kiro-cli chat", "aider" }) do
+      "amp", "pi", "qwen", "droid", "goose run", "goose -t", "crush", "kilo", "kiro-cli chat", "aider",
+      "grok --always-approve", "omp", "kimi", "vibe --auto-approve", "auggie" }) do
       local ok, err = harness.check(cmd)
       t.ok(not ok and err:find("run-once form", 1, true), cmd .. " should fail: " .. tostring(err))
     end
@@ -37,6 +38,10 @@ return function(t)
     t.ok(harness.check("gemini -p {prompt} --yolo"))
     t.ok(harness.check("aider -m {prompt} --yes-always"))
     t.ok(harness.check("pi -p --model x"), "pi's -p takes no value")
+    t.ok(harness.check("auggie --print --show-cost"), "auggie's --print takes no value")
+    for _, cmd in ipairs({ "grok -p --always-approve", "kimi -p --model x", "vibe -p --auto-approve" }) do
+      t.ok(not harness.check(cmd), cmd .. " should fail: -p takes the prompt")
+    end
   end)
 
   t.test("every harness links its docs", function()

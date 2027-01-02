@@ -1,8 +1,8 @@
 package main
 
 // The Rex block plugin protocol, as far as this plugin needs it. Rex doesn't document it yet (its SDK,
-// go.superlogical.com/rex/sdk/blockplugin, is unpublished); this was worked out against Rex 1.1.0-preview.4,
-// API revision 69. See README.md, "Status panel".
+// go.superlogical.com/rex/sdk/blockplugin, is unpublished); this was worked out against Rex 1.1.0-preview.4
+// (API revision 69) and checked against 1.1.0-preview.5 (77; its server refuses plugins older than 72). See README.md, "Status panel".
 //
 // The server starts the plugin with REX_PLUGIN_PIPES=R,W: the plugin reads messages from file descriptor R and
 // writes to W, one JSON object per line. The server speaks first (hello); the plugin answers with welcome and
@@ -24,7 +24,7 @@ import (
 )
 
 // The newest API revision this plugin was written against.
-const apiRevision = 69
+const apiRevision = 77
 
 // msg is any message from the server. Only the fields of its type are set.
 type msg struct {
