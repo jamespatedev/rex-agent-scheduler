@@ -48,7 +48,7 @@ Options, all optional:
 | `panel` | `true` | `false`: don't open the [status panel](#status-panel) when the scheduler starts (the `agents_panel` action still opens it). `"shell"`: use the shell panel even when the plugin is built. |
 | `start` | `true` | `false` defines the actions without starting the scheduler. |
 
-Needs: Rex (tested with 1.0.2-preview.2 and preview.3, and 1.1.0-preview.4 for the plugin), `sh`, `base64`, `cksum`;
+Needs: Rex (tested with 1.0.2-preview.2 and preview.3, and 1.1.0-preview.5 for the plugin), `sh`, `base64`, `cksum`;
 `flock` where available (Linux), else a lock directory is used (macOS). Go 1.24 or later only to build the plugin.
 
 - **Time zone**: an agent without `tz:` runs on the Rex server's local time: its `TZ` variable, else the system's
@@ -120,23 +120,29 @@ done, and the tab drops to a shell where you can continue with the tool's own re
 | Harness | `agent:` example | Docs | |
 | --- | --- | --- | --- |
 | Claude Code | `claude --permission-mode auto` | [docs](https://code.claude.com/docs/en/cli-reference) | Interactive; ends when Claude finishes its turn. |
-| Codex CLI | `codex exec --sandbox workspace-write` | [docs](https://developers.openai.com/codex/noninteractive) | Read-only sandbox unless `--sandbox workspace-write`. |
-| Antigravity CLI | `agy -p` | [docs](https://antigravity.google/docs/cli/headless/) | Replaces Gemini CLI for individual accounts. |
+| Codex CLI | `codex exec --sandbox workspace-write` | [docs](https://learn.chatgpt.com/docs/non-interactive-mode) | Read-only sandbox unless `--sandbox workspace-write`. Needs `dir` to be in a Git repository, or `--skip-git-repo-check`. |
+| Antigravity CLI | `agy --dangerously-skip-permissions -p` | [docs](https://antigravity.google/docs/cli/headless/) | Replaces Gemini CLI for individual accounts. Without the flag, tools that would ask are decided by your permission settings. |
 | Gemini CLI | `gemini --yolo -p` | [docs](https://geminicli.com/docs/cli/headless/) | Paid / API-key accounts. |
-| OpenCode | `opencode run` | [docs](https://opencode.ai/docs/cli/) |  |
-| Cursor CLI | `agent --force -p` | [docs](https://cursor.com/docs/cli/headless) | `agent` (or `cursor-agent`); `--force` lets it change files. |
+| OpenCode | `opencode run --auto` | [docs](https://opencode.ai/docs/cli/) | Without `--auto`, `run` rejects every request that needs approval. |
+| Cursor CLI | `agent --force -p` | [docs](https://cursor.com/docs/cli/headless) | Now Grok Build, whose docs the link opens; `agent` (or `cursor-agent`) still works. `--force` lets it run commands. |
+| Grok Build | `grok --always-approve -p` | [docs](https://docs.grok.com/build/cli/headless-scripting) | `-p` takes the prompt, so it goes last. |
 | GitHub Copilot CLI | `copilot --allow-all-tools -p` | [docs](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-programmatic-reference) | Needs `--allow-all-tools` (or `--allow-tool ...`) to run tools unattended. |
 | Amp | `amp --dangerously-allow-all -x` | [docs](https://ampcode.com/docs/cli/execute-mode) |  |
-| Pi | `pi -p` | [docs](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/cli.md) |  |
+| Pi | `pi -p` | [docs](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli.md) |  |
+| oh-my-pi | `omp -p` | [docs](https://github.com/can1357/oh-my-pi/blob/main/docs/cli-reference.md) | Approves tools by default; `--approval-mode` restricts it. |
 | Qwen Code | `qwen --yolo -p` | [docs](https://qwenlm.github.io/qwen-code-docs/en/users/features/headless) |  |
-| Factory Droid | `droid exec --auto medium` | [docs](https://docs.factory.ai/cli/droid-exec/overview) |  |
+| Kimi Code CLI | `kimi -p` | [docs](https://moonshotai.github.io/kimi-code/en/reference/kimi-command.html) | `-p` approves tools itself and refuses `--yolo` and `--auto`. |
+| Mistral Vibe | `vibe --auto-approve -p` | [docs](https://docs.mistral.ai/vibe/code/cli/work-with-cli) | Without `--auto-approve`, calls that need approval are denied. |
+| Factory Droid | `droid exec --auto medium` | [docs](https://docs.factory.com/droid-exec/overview) |  |
 | Goose | `goose run -t` | [docs](https://goose-docs.ai/docs/guides/running-tasks) | `-t` takes the prompt, so it goes last. |
-| Crush | `crush run` | [docs](https://github.com/charmbracelet/crush/releases/tag/v0.50.0) | Doesn't ask for permissions in `run`, and `run` takes no `-y`. |
+| Crush | `crush run` | [docs](https://github.com/charmbracelet/crush/releases/tag/v0.50.0) | Doesn't ask for permissions in `run`. `-y` is accepted since 1.0 but isn't needed. |
 | Kilo CLI | `kilo run --auto` | [docs](https://kilo.ai/docs/code-with-ai/platforms/cli-reference) |  |
 | Kiro CLI | `kiro-cli chat --no-interactive --trust-all-tools` | [docs](https://kiro.dev/docs/cli/headless/) |  |
+| Auggie CLI | `auggie --print` | [docs](https://docs.augmentcode.com/cli/reference) | `--permission` rules restrict its tools. |
+| Cline CLI | `cline --yolo` | [docs](https://docs.cline.bot/cli/cli-reference) | Runs once when given a prompt; not with `-i`. In a folder it doesn't trust yet it needs `CLINE_TRUST_WORKSPACE=1`. |
 | Aider | `aider --yes-always --message` | [docs](https://aider.chat/docs/scripting.html) | `--message` takes the prompt: last, or `-m {prompt}`. |
 
-Permission flags are examples (each tool's docs, December 2026); pick what you're comfortable with for an unattended
+Permission flags are examples (each tool's docs, January 2027); pick what you're comfortable with for an unattended
 run. Only Claude has been tried end to end; for the rest, argument passing was tested with stand-in commands. A tool
 not listed here (or a script) just gets the prompt as its last argument; if it reads the prompt some other way, use
 `{prompt}`/`{prompt_file}`, e.g. `agent: sh -c 'my-tool < "$PROMPT_FILE"'`. The list is kept current by hand: see
