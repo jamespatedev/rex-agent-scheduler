@@ -135,7 +135,7 @@ done, and the tab drops to a shell where you can continue with the tool's own re
 | Mistral Vibe | `vibe --auto-approve -p` | [docs](https://docs.mistral.ai/vibe/code/cli/work-with-cli) | Without `--auto-approve`, calls that need approval are denied. |
 | Factory Droid | `droid exec --auto medium` | [docs](https://docs.factory.com/droid-exec/overview) |  |
 | Goose | `goose run -t` | [docs](https://goose-docs.ai/docs/guides/running-tasks) | `-t` takes the prompt, so it goes last. |
-| Crush | `crush run` | [docs](https://github.com/charmbracelet/crush/releases/tag/v0.50.0) | Doesn't ask for permissions in `run`. `-y` is accepted since 1.0 but isn't needed. |
+| Crush | `crush run` | [docs](https://github.com/charmbracelet/crush/releases/tag/v0.50.0) | Doesn't ask for permissions in `run`. `-y` is accepted but isn't needed. |
 | Kilo CLI | `kilo run --auto` | [docs](https://kilo.ai/docs/code-with-ai/platforms/cli-reference) |  |
 | Kiro CLI | `kiro-cli chat --no-interactive --trust-all-tools` | [docs](https://kiro.dev/docs/cli/headless/) |  |
 | Auggie CLI | `auggie --print` | [docs](https://docs.augmentcode.com/cli/reference) | `--permission` rules restrict its tools. |
