@@ -168,7 +168,7 @@ func newHarness(t *testing.T) *harness {
 	t.Cleanup(func() { pw.Close(); l.Close() })
 
 	settings, _ := json.Marshal(map[string]any{"repo": dir, "refresh": 60})
-	h.send(map[string]any{"type": "hello", "api_revision": 70, "name": "agents", "scratch_dir": dir,
+	h.send(map[string]any{"type": "hello", "api_revision": apiRevision + 1, "name": "agents", "scratch_dir": dir,
 		"data_endpoint": h.sock, "settings": json.RawMessage(settings)})
 	w := h.recv()
 	if w["type"] != "welcome" || w["api_revision"] != float64(apiRevision) {
@@ -370,5 +370,26 @@ func TestParseSettings(t *testing.T) {
 	}
 	if s := parseSettings(nil); s.Repo == "" || s.Refresh != 5 {
 		t.Fatalf("parseSettings(nil) = %+v", s)
+	}
+}
+
+// Rex leaves out a default key whose action no method lists, so the catalog must name every one.
+func TestKeysNameListedActions(t *testing.T) {
+	api := creator()["api"].(map[string]any)
+	listed := map[string]bool{}
+	for name, m := range api["methods"].(map[string]any) {
+		method := m.(map[string]any)
+		if _, ok := method["action"]; ok {
+			t.Errorf("method %s has a lone action, which Rex ignores: use actions", name)
+		}
+		actions, _ := method["actions"].([]map[string]any)
+		for _, a := range actions {
+			listed[a["name"].(string)] = true
+		}
+	}
+	for _, k := range api["keys"].([]map[string]any) {
+		if !listed[k["action"].(string)] {
+			t.Errorf("key %v: no method lists the action %v", k["key"], k["action"])
+		}
 	}
 }
